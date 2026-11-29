@@ -13,6 +13,7 @@
 Unlike basic theoretical schedulers, this system includes:
 - **Classic OS Algorithms**: FCFS, SJF (Shortest Job First), Round Robin (RR), and Priority Scheduling.
 - **✨ AI Smart Mode**: A trained Machine Learning regression pipeline (`RandomForestRegressor`) that predicts execution burst times, analyzes workload signatures (Video Rendering, DB queries, Scraping, etc.), and intelligently schedules tasks to minimize waiting times and prevent starvation.
+- **🛡️ Real-Time Cyber Threat Shield & Crypto-Jacking Detector**: An intelligent security engine computing live **AI Threat Scores (0 - 100%)** to detect hidden WebAssembly miners (CoinHive, XMRig), runaway CPU loops, and DoS monopolizers. Enforces automatic priority demotion and Ready Queue quarantine to prevent CPU starvation.
 - **📊 Interactive Visual Gantt Chart**: Color-coded execution blocks, duration markers, and hover tooltips.
 - **🕹️ Live CPU Simulation Engine**: Play, pause, step forward (+1s), and adjust execution speed to watch the CPU core execute tasks tick by tick while tracking Ready and Terminated queues!
 - **⚖️ Side-by-Side Algorithm Comparison Arena**: Benchmarks all 5 algorithms on identical workloads and crowns the winning optimal algorithm with performance metrics.
@@ -39,9 +40,10 @@ flowchart TD
         APP["Flask Application (app.py)"]
         ROUTES["API Blueprint (/routes/schedule_routes.py)"]
         
-        subgraph Engine["Scheduler & AI Core"]
-            ALG["Algorithms (FCFS, SJF, RR, Priority)"]
+        subgraph Engine["Scheduler, AI & Security Core"]
+            ALG["Algorithms (FCFS, SJF, RR, Priority, AI Mode)"]
             AI["AI Model Predictor (RandomForestRegressor)"]
+            SEC["Cyber Threat Shield (Crypto-Jacking & Quarantine)"]
         end
         
         DB[("SQLite Database (scheduler.db)")]
@@ -50,6 +52,7 @@ flowchart TD
         APP --> ROUTES
         ROUTES --> ALG
         ROUTES --> AI
+        ROUTES --> SEC
         ROUTES --> DB
         ROUTES --> SYS
     end
@@ -217,6 +220,100 @@ Generates a 1-click Windows desktop batch launcher script (`Launch_AI_Scheduler.
 ### 9. `GET /api/download/info`
 Returns JSON metadata regarding available download packages, file counts, and installation steps.
 
+### 10. `POST /api/security/threats`
+Performs real-time forensic threat analysis across a task queue or live `psutil` OS processes. Computes individual 0-100% Threat Scores, flags Crypto-Jacking attacks, and returns isolation recommendations.
+
+**Sample Request:**
+```json
+{
+  "tasks": [
+    {"name": "Monero XMRig Wasm Miner", "burst": 18, "cpu_percent": 24.5, "memory_mb": 58},
+    {"name": "VS Code TypeScript Server", "burst": 4, "cpu_percent": 1.8, "memory_mb": 140}
+  ]
+}
+```
+
+**Sample Response:**
+```json
+{
+  "status": "success",
+  "security": {
+    "summary": {
+      "total_tasks": 2,
+      "threats_detected": 1,
+      "critical_threats": 1,
+      "system_status": "CRITICAL_THREAT_DETECTED",
+      "shield_active": true
+    },
+    "threats": [
+      {
+        "name": "Monero XMRig Wasm Miner",
+        "threat_score": 98.0,
+        "threat_level": "CRITICAL",
+        "threat_type": "Crypto-Jacking / Malicious Miner",
+        "is_critical": true,
+        "action_label": "🛡️ Quarantine & Throttle",
+        "reason": "High-confidence cryptojacking attack! Crypto-mining signature matched; extreme CPU draw."
+      },
+      {
+        "name": "VS Code TypeScript Server",
+        "threat_score": 8.0,
+        "threat_level": "SAFE",
+        "threat_type": "Legitimate Task",
+        "is_critical": false,
+        "action_label": "Normal Execution",
+        "reason": "Verified within safe operating thresholds."
+      }
+    ]
+  }
+}
+```
+
+### 11. `POST /api/security/quarantine`
+Isolates or throttles a rogue task. Demotes its OS priority to lowest level (Priority 5 / Idle) and applies Ready Queue isolation so it cannot starve interactive applications.
+```json
+{
+  "name": "Monero XMRig Wasm Miner",
+  "pid": 14208,
+  "action": "quarantine"
+}
+```
+
+---
+
+## 🛡️ Real-Time Cyber Security Shield & Crypto-Jacking Defense
+
+### 1. The Core Problem: CPU Starvation by Stealth Miners
+Modern web apps and background daemons frequently suffer from **Crypto-Jacking**—unauthorized scripts (WebAssembly / JavaScript workers) secretly mining cryptocurrency (Monero/XMR) on the user's CPU. 
+In traditional operating system schedulers (such as basic FCFS or round-robin), rogue miners hog 100% of the CPU timeslice, causing:
+- **Severe CPU Starvation** for interactive user processes (browsers, text editors, OS UI).
+- Exponentially inflated **Average Waiting Times (WT)** and system lag.
+- Excessive hardware temperatures, thermal throttling, and battery drain.
+
+### 2. Multi-Factor AI Threat Scoring Engine (0 - 100%)
+Every process is evaluated continuously in real-time across 4 heuristic vectors:
+1. **Signature & Heuristic Matching (+55 pts):** Scans process names and thread titles for known mining signatures (`xmrig`, `coinhive`, `crypto`, `stratum`, `wasm_worker`, `monero`, `hashrate`).
+2. **Sustained Compute Monopolization (+25 pts):** Detects processes drawing sustained $\ge 15\%$ CPU or requesting burst times $\ge 15$ units.
+3. **Suspicious Resource Discrepancy (+18 pts):** Flags classic headless WebAssembly miners that consume minimal RAM ($< 100\text{ MB}$) while maxing out CPU cores.
+4. **Priority Inversion Check (+12 pts):** Catches heavy background workers masquerading with top-tier Priority 1 urgency.
+
+| Threat Score | Status Pill | Threat Classification | Operating System Action |
+| :--- | :--- | :--- | :--- |
+| **0% – 34%** | 🟢 `SAFE` | Verified Legitimate Process | Normal execution in Ready Queue |
+| **35% – 69%** | 🟡 `SUSPICIOUS` | Heavy Resource Monopolizer | Priority demotion warning (`Priority 3-4`) |
+| **70% – 100%** | 🔴 `CRITICAL` | **Active Crypto-Jacking Miner** | **Immediate Quarantine & Priority 5 Demotion** |
+
+### 3. Automated OS Scheduling Mitigations
+- **🛡️ Ready Queue Isolation & Priority Demotion:** In AI Smart Mode, quarantined rogue tasks receive an immediate score penalty $+80.0$, pushing them behind all legitimate tasks.
+- **⚡ Single-Click Neutralization:** Users and administrators can click the `🛡️ Quarantine` action icon in the task table or hit `🛡️ Neutralize Threats` on the dashboard to instantly isolate all detected rogue miners.
+- **❄️ Real-Time Chrome Tab Discard:** In conjunction with `chrome.tabs.discard`, rogue tabs can be dumped from physical RAM while keeping their state saved.
+
+### 4. How to Test & Demo for Examiners
+1. In the **Scheduler** tab, open the **Presets** dropdown and select **`🚨 Rogue Crypto-Mining Attack Demo (5 Tasks)`**.
+2. Notice how the Cyber Threat Shield instantly detects the **Monero XMRig Miner** (98% Threat Score) and **Stealth Crypto Hasher** (92% Threat Score) with pulsing red security badges.
+3. Click **▶ Run Scheduler** under **AI Smart Mode**: Watch how the AI engine prevents starvation by scheduling legitimate processes (VS Code, YouTube) first, relegating the miners to background idle slots!
+4. Click **🛡️ Neutralize Threats** on the dashboard or the shield button on individual rows to demonstrate instant OS-level isolation.
+
 ---
 
 ## 🧪 Running Unit & Integration Tests
@@ -255,6 +352,7 @@ backend/tests/test_api.py::test_history_endpoints PASSED
 3. **Live Interactive CPU Player**: Step forward or play the clock to visualize the Ready Queue, executing CPU slice, and Terminated tasks list.
 4. **Real OS Process Scheduling**: Import real running applications (Chrome, Python, VS Code, Discord, etc.) directly from Windows task manager to see how your OS schedules them!
 5. **Multi-Platform App Download & PWA Desktop Support**: One-click download of the complete Chrome extension (.ZIP), standalone PWA desktop app installation, full offline project archive (.ZIP), and Windows 1-click desktop batch launcher.
+6. **Real-Time Cyber Threat Shield & Crypto-Jacking Protection**: Continuously calculates 0-100% forensic Threat Scores, detects stealth WebAssembly/JavaScript miners, and automatically throttles and quarantines rogue tasks to prevent CPU DoS and starvation.
 
 ---
 

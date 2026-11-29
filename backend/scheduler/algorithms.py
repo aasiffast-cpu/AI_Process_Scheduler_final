@@ -478,6 +478,9 @@ def schedule_ai_mode(tasks: List[Dict[str, Any]], ai_predictions: List[Dict[str,
 
         burst = pred_burst if (pred_burst is not None and int(t.get("burst", 0)) <= 0) else max(1, int(t.get("burst", 1)))
         priority = pred_priority if (pred_priority is not None and int(t.get("priority", 0)) <= 0) else int(t.get("priority", 1))
+        is_quarantined = bool(t.get("quarantined", False))
+        if is_quarantined:
+            priority = max(5, priority)
 
         enriched_tasks.append({
             "name": name,
@@ -486,6 +489,7 @@ def schedule_ai_mode(tasks: List[Dict[str, Any]], ai_predictions: List[Dict[str,
             "priority": priority,
             "ai_confidence": pred.get("confidence", 94),
             "workload_type": pred.get("workload_type", t.get("workload_type", "General")),
+            "quarantined": is_quarantined,
             "orig_idx": i,
             "done": False
         })
@@ -514,11 +518,14 @@ def schedule_ai_mode(tasks: List[Dict[str, Any]], ai_predictions: List[Dict[str,
             current_time = next_arrival
             continue
 
-        # AI Scoring Function for each candidate
+        # AI Scoring Function for each candidate (Includes Cyber Threat & Quarantine Handling)
         def ai_score(cand):
             waiting_so_far = current_time - cand["arrival"]
             # Balancing burst size, priority urgency, and starvation avoidance
             score = (cand["burst"] * 0.7) + (cand["priority"] * 1.2) - (waiting_so_far * 0.3)
+            # If quarantined by Cyber Shield, apply heavy penalty so legitimate processes execute first
+            if cand.get("quarantined"):
+                score += 80.0
             return score
 
         selected = min(ready, key=lambda x: (ai_score(x), x["arrival"], x["orig_idx"]))
@@ -545,6 +552,7 @@ def schedule_ai_mode(tasks: List[Dict[str, Any]], ai_predictions: List[Dict[str,
             "priority": selected["priority"],
             "ai_confidence": selected["ai_confidence"],
             "workload_type": selected["workload_type"],
+            "quarantined": selected.get("quarantined", False),
             "start_time": start_time,
             "completion_time": completion_time,
             "turnaround_time": turnaround_time,

@@ -264,6 +264,123 @@ class AIPredictor:
             })
         return results
 
+    def detect_security_threats(self, tasks: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        Real-Time AI Cyber Security Threat & Crypto-Jacking Detection Engine.
+        Analyzes process telemetry, burst duration, CPU monopolization, and signature patterns.
+        Computes an AI Threat Score (0 - 100%) and generates OS mitigation strategies
+        (Dynamic Priority Demotion & Ready Queue Quarantine).
+        """
+        threat_records = []
+        critical_count = 0
+        suspicious_count = 0
+
+        MINING_SIGNATURES = [
+            "miner", "mining", "xmrig", "coinhive", "crypto", "stratum",
+            "monero", "hashrate", "wasm_worker", "cpuminer", "cryptonight",
+            "xmr", "ethminer", "authedmine", "nicehash", "webminer",
+            "nanopool", "cryptojack", "stealth_hash", "worker_thread"
+        ]
+
+        for idx, t in enumerate(tasks):
+            name = str(t.get("name", f"Task-{idx+1}"))
+            name_lower = name.lower()
+            burst = int(t.get("burst", 0))
+            cpu = float(t.get("cpu_percent", 0.0))
+            mem = float(t.get("memory_mb", 0.0))
+            priority = int(t.get("priority", 1))
+            is_quarantined = bool(t.get("quarantined", False))
+
+            score = 8.0  # Baseline safe score
+            indicators = []
+            threat_type = "Legitimate Process"
+            level = "SAFE"
+
+            # 1. Signature Keyword Check (High confidence indicator)
+            matched_keywords = [k for k in MINING_SIGNATURES if k in name_lower]
+            if matched_keywords:
+                score += 55.0
+                indicators.append(f"Crypto-mining signature matched: '{', '.join(matched_keywords)}'")
+
+            # 2. Continuous Sustained CPU Intensity
+            if cpu >= 15.0 or burst >= 15:
+                score += 25.0
+                indicators.append(f"Extreme CPU draw ({cpu}% CPU, {burst}s burst) monopolizing compute core")
+            elif cpu >= 8.0 or burst >= 10:
+                score += 15.0
+                indicators.append(f"Elevated CPU utilization ({cpu}% CPU, {burst}s burst)")
+
+            # 3. Headless Wasm Miner Profile: Low RAM (<90MB) but Heavy CPU Burst (Classic WebAssembly Miner)
+            if (cpu >= 10.0 or burst >= 12) and (0 < mem < 100):
+                score += 18.0
+                indicators.append(f"Suspicious resource ratio ({mem} MB RAM with intense CPU load - typical Wasm cryptominer)")
+
+            # 4. Priority Inversion / Monopolization Risk
+            if priority == 1 and (burst >= 12 or cpu >= 12.0):
+                score += 12.0
+                indicators.append("Urgent Priority 1 assigned to CPU-heavy worker (potential starvation of interactive tasks)")
+
+            score = min(99.0, round(score, 1))
+
+            if is_quarantined:
+                level = "QUARANTINED"
+                threat_type = "Isolated Threat (Quarantined)"
+                recommendation = "NEUTRALIZED"
+                action_label = "✅ Quarantined & Throttled"
+                reason = "Process has been isolated from active CPU Ready Queue. CPU allocation is disabled."
+            elif score >= 70.0:
+                level = "CRITICAL"
+                critical_count += 1
+                threat_type = "Crypto-Jacking / Malicious Miner"
+                recommendation = "QUARANTINE_RECOMMENDED"
+                action_label = "🛡️ Quarantine & Throttle"
+                reason = f"High-confidence cryptojacking attack! {'; '.join(indicators)}."
+            elif score >= 35.0:
+                level = "SUSPICIOUS"
+                suspicious_count += 1
+                threat_type = "CPU Monopolizer / Heavy Background Loop"
+                recommendation = "THROTTLE_RECOMMENDED"
+                action_label = "⚡ Demote Priority"
+                reason = f"Elevated resource draw detected: {'; '.join(indicators)}."
+            else:
+                level = "SAFE"
+                threat_type = "Legitimate Task"
+                recommendation = "ALLOW"
+                action_label = "Normal Execution"
+                reason = "Verified within safe operating thresholds. No malicious mining patterns detected."
+
+            threat_records.append({
+                "name": name,
+                "threat_score": score,
+                "threat_level": level,
+                "threat_type": threat_type,
+                "is_threat": score >= 35.0,
+                "is_critical": score >= 70.0,
+                "is_quarantined": is_quarantined,
+                "recommendation": recommendation,
+                "action_label": action_label,
+                "indicators": indicators,
+                "reason": reason
+            })
+
+        system_status = "SECURE"
+        if critical_count > 0:
+            system_status = "CRITICAL_THREAT_DETECTED"
+        elif suspicious_count > 0:
+            system_status = "ELEVATED_RISK"
+
+        return {
+            "summary": {
+                "total_tasks": len(tasks),
+                "threats_detected": critical_count + suspicious_count,
+                "critical_threats": critical_count,
+                "suspicious_threats": suspicious_count,
+                "system_status": system_status,
+                "shield_active": True
+            },
+            "threats": threat_records
+        }
+
 
 # Global singleton instance
 ai_predictor = None

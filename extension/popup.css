@@ -2412,3 +2412,114 @@ tr:hover td {
   }
 }
 
+/* ==========================================================================
+   CYBER SHIELD & REAL-TIME THREAT STYLES
+   ========================================================================== */
+.threat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-full);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  transition: all 0.25s ease;
+  white-space: nowrap;
+}
+
+.threat-pill.safe {
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--neon-green, #10b981);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.threat-pill.suspicious {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.threat-pill.critical {
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.25);
+  animation: threatPulse 1.8s infinite ease-in-out;
+}
+
+.threat-pill.quarantined {
+  background: rgba(139, 92, 246, 0.15);
+  color: #c084fc;
+  border: 1px solid rgba(139, 92, 246, 0.45);
+}
+
+@keyframes threatPulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 6px rgba(239, 68, 68, 0.25);
+  }
+  50% {
+    transform: scale(1.04);
+    box-shadow: 0 0 14px rgba(239, 68, 68, 0.6);
+  }
+}
+
+.task-quarantined-row {
+  opacity: 0.65;
+  background: rgba(139, 92, 246, 0.08) !important;
+  border-left: 3px solid #8b5cf6 !important;
+}
+
+.task-threat-critical-row {
+  background: rgba(239, 68, 68, 0.08) !important;
+  border-left: 3px solid #ef4444 !important;
+}
+
+.btn-row-quarantine {
+  color: #fbbf24;
+  transition: transform 0.2s ease;
+}
+
+.btn-row-quarantine:hover {
+  transform: scale(1.2);
+  color: #f87171;
+}
+
+.btn-row-quarantine.quarantined {
+  color: #10b981;
+}
+
+.threat-score-bar-wrap {
+  width: 100%;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 2px;
+  margin-top: 3px;
+  overflow: hidden;
+}
+
+.threat-score-bar-fill {
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.3s ease;
+}
+
+.threat-score-bar-fill.safe {
+  background: #10b981;
+}
+
+.threat-score-bar-fill.suspicious {
+  background: #f59e0b;
+}
+
+.threat-score-bar-fill.critical {
+  background: #ef4444;
+}
+
+.shield-alert-card {
+  border-color: rgba(239, 68, 68, 0.5) !important;
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.12), rgba(15, 23, 42, 0.95)) !important;
+}
+

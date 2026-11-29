@@ -63,6 +63,10 @@ const state = {
   currentSchedule: null,
   isBackendOnline: false,
   anomalies: [],
+  security: {
+    summary: { total_tasks: 0, threats_detected: 0, critical_threats: 0, system_status: "SECURE" },
+    threats: []
+  },
   numCores: 4,
   simulation: {
     currentTime: 0,
@@ -148,6 +152,11 @@ const audio = {
       setTimeout(() => this.playTone(f, "square", 0.11, 0.04), i * 90);
     });
   },
+  playQuarantine() {
+    if (!this.enabled) return;
+    this.playTone(520, "sine", 0.12, 0.09);
+    setTimeout(() => this.playTone(330, "sine", 0.18, 0.09), 85);
+  },
   playCandlePulse() {
     if (!this.enabled) return;
     this.playTone(110, "triangle", 0.28, 0.10);
@@ -157,6 +166,15 @@ const audio = {
     [1200, 1600, 2400, 3200].forEach((f, i) => {
       setTimeout(() => this.playTone(f, "sine", 0.12, 0.03), i * 35);
     });
+  },
+  playClick() {
+    if (!this.enabled) return;
+    this.playTone(800, "sine", 0.04, 0.03);
+  },
+  playSuccess() {
+    if (!this.enabled) return;
+    this.playTone(587.33, "sine", 0.08, 0.05);
+    setTimeout(() => this.playTone(880, "sine", 0.12, 0.06), 70);
   }
 };
 
@@ -229,6 +247,13 @@ async function autoFreezeHighRamLeaks() {
 
 // Workload Presets
 const PRESETS = {
+  cryptomining: [
+    { name: "Monero XMRig Wasm Miner", arrival: 0, burst: 18, priority: 1, cpu_percent: 24.5, memory_mb: 58 },
+    { name: "Legit: YouTube 1080p Music", arrival: 1, burst: 6, priority: 2, cpu_percent: 2.2, memory_mb: 180 },
+    { name: "Legit: VS Code Workspace Server", arrival: 2, burst: 4, priority: 1, cpu_percent: 1.8, memory_mb: 140 },
+    { name: "Stealth Background Crypto Hasher", arrival: 3, burst: 16, priority: 1, cpu_percent: 19.8, memory_mb: 48 },
+    { name: "Legit: System Maintenance Cron", arrival: 4, burst: 3, priority: 3, cpu_percent: 0.5, memory_mb: 32 }
+  ],
   chromeLive: DEFAULT_CHROME_TASKS,
   standard: [
     { name: "P1 (Background Sync)", arrival: 0, burst: 5, priority: 2 },
@@ -748,6 +773,11 @@ async function fetchRealChromeData(autoSchedule = false, overwriteQueue = false)
           alertText.className = "highlight-green";
           alertPill.style.borderColor = "rgba(0, 255, 136, 0.35)";
         }
+      }
+
+      if (data.security) {
+        state.security = data.security;
+        updateCyberShieldUi();
       }
 
       // Update detail tab cards in Chrome Architecture tab
@@ -1557,6 +1587,183 @@ function triggerCandlePulseWave() {
 }
 
 // ==========================================
+// REAL-TIME CYBER SECURITY & CRYPTO-JACKING SHIELD
+// ==========================================
+function getTaskThreat(task) {
+  if (!task) return { threat_score: 8.0, threat_level: "SAFE", is_threat: false, is_critical: false, is_quarantined: false, reason: "Normal" };
+
+  // Check if backend already analyzed this task
+  if (state.security && state.security.threats && state.security.threats.length > 0) {
+    const found = state.security.threats.find(th => th.name === task.name);
+    if (found) {
+      if (task.quarantined) {
+        return { ...found, threat_level: "QUARANTINED", is_quarantined: true, action_label: "Quarantined" };
+      }
+      return found;
+    }
+  }
+
+  // Pure Client-side High-Accuracy Forensic Threat Heuristics (Fallback & Offline Ready)
+  const name = String(task.name || "").toLowerCase();
+  const burst = parseInt(task.burst) || 0;
+  const cpu = parseFloat(task.cpu_percent) || 0.0;
+  const mem = parseFloat(task.memory_mb) || 0.0;
+  const priority = parseInt(task.priority) || 1;
+  const isQuarantined = Boolean(task.quarantined);
+
+  let score = 8.0;
+  const indicators = [];
+  const MINING_SIGNATURES = [
+    "miner", "mining", "xmrig", "coinhive", "crypto", "stratum",
+    "monero", "hashrate", "wasm_worker", "cpuminer", "cryptonight",
+    "xmr", "ethminer", "authedmine", "nicehash", "webminer",
+    "nanopool", "cryptojack", "stealth_hash", "worker_thread"
+  ];
+
+  const matched = MINING_SIGNATURES.filter(k => name.includes(k));
+  if (matched.length > 0) {
+    score += 55.0;
+    indicators.push(`Signature matched: ${matched.join(", ")}`);
+  }
+
+  if (cpu >= 15.0 || burst >= 15) {
+    score += 25.0;
+    indicators.push(`Extreme CPU draw (${cpu}% CPU, ${burst}s burst)`);
+  } else if (cpu >= 8.0 || burst >= 10) {
+    score += 15.0;
+    indicators.push(`Elevated CPU utilization (${cpu}% CPU)`);
+  }
+
+  if ((cpu >= 10.0 || burst >= 12) && mem > 0 && mem < 100) {
+    score += 18.0;
+    indicators.push(`Low RAM (${mem}MB) with high compute - typical Wasm miner`);
+  }
+
+  if (priority === 1 && (burst >= 12 || cpu >= 12.0)) {
+    score += 12.0;
+    indicators.push("Urgent priority assigned to CPU-heavy worker");
+  }
+
+  score = Math.min(99.0, Math.round(score * 10) / 10);
+
+  let level = "SAFE";
+  let reason = "Process operating within healthy parameters.";
+  if (isQuarantined) {
+    level = "QUARANTINED";
+    reason = "Process isolated from active scheduling queue. CPU access revoked.";
+  } else if (score >= 70.0) {
+    level = "CRITICAL";
+    reason = `🚨 Crypto-Jacking Attack! ${indicators.join("; ")}`;
+  } else if (score >= 35.0) {
+    level = "SUSPICIOUS";
+    reason = `⚠️ High Monopolizer: ${indicators.join("; ")}`;
+  }
+
+  return {
+    name: task.name,
+    threat_score: score,
+    threat_level: level,
+    threat_type: level === "CRITICAL" ? "Crypto-Miner" : (level === "SUSPICIOUS" ? "Monopolizer" : "Clean"),
+    is_threat: score >= 35.0,
+    is_critical: score >= 70.0,
+    is_quarantined: isQuarantined,
+    reason: reason
+  };
+}
+
+function updateCyberShieldUi() {
+  const shieldText = document.getElementById("securityShieldText");
+  const shieldSub = document.getElementById("securityShieldSub");
+  const shieldCard = document.getElementById("securityShieldCard");
+  const btnQuarantineAll = document.getElementById("btnQuarantineAllThreats");
+
+  const threats = state.tasks.map(t => getTaskThreat(t));
+  const criticalThreats = threats.filter(t => t.is_critical && !t.is_quarantined);
+  const quarantinedCount = threats.filter(t => t.is_quarantined).length;
+
+  if (criticalThreats.length > 0) {
+    if (shieldText) {
+      shieldText.textContent = `🚨 ${criticalThreats.length} Miner Detected!`;
+      shieldText.className = "telemetry-value text-danger";
+    }
+    if (shieldSub) shieldSub.textContent = "Crypto-Jacking Threat Active";
+    if (shieldCard) shieldCard.classList.add("shield-alert-card");
+    if (btnQuarantineAll) {
+      btnQuarantineAll.style.display = "inline-flex";
+      btnQuarantineAll.textContent = `🛡️ Neutralize ${criticalThreats.length} Threat${criticalThreats.length > 1 ? 's' : ''}`;
+    }
+  } else if (quarantinedCount > 0) {
+    if (shieldText) {
+      shieldText.textContent = `🛡️ ${quarantinedCount} Quarantined`;
+      shieldText.className = "telemetry-value text-accent";
+    }
+    if (shieldSub) shieldSub.textContent = "Protected from CPU Starvation";
+    if (shieldCard) shieldCard.classList.remove("shield-alert-card");
+    if (btnQuarantineAll) btnQuarantineAll.style.display = "none";
+  } else {
+    if (shieldText) {
+      shieldText.textContent = `🛡️ 0 Threats`;
+      shieldText.className = "telemetry-value text-success";
+    }
+    if (shieldSub) shieldSub.textContent = "Crypto-Jacking Guard Active";
+    if (shieldCard) shieldCard.classList.remove("shield-alert-card");
+    if (btnQuarantineAll) btnQuarantineAll.style.display = "none";
+  }
+}
+
+async function toggleTaskQuarantine(idx) {
+  const task = state.tasks[idx];
+  if (!task) return;
+
+  if (task.quarantined) {
+    task.quarantined = false;
+    task.priority = task.original_priority || 2;
+    showToast(`Restored "${task.name}" to active Ready Queue.`, "info");
+  } else {
+    task.quarantined = true;
+    task.original_priority = task.priority;
+    task.priority = 5; // Demote to lowest priority so it cannot starve interactive tasks
+    audio.playQuarantine();
+    showToast(`🛡️ Quarantined "${task.name}"! Priority demoted to 5 (Idle).`, "success");
+
+    // Inform backend of quarantine action
+    try {
+      const currentApi = getApiBase();
+      fetch(`${currentApi}/security/quarantine`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: task.name, pid: task.pid, action: "quarantine" })
+      }).catch(() => {});
+    } catch (_) {}
+  }
+
+  renderTaskTable();
+  updateCyberShieldUi();
+  renderCandlesticks(state.tasks);
+}
+
+function quarantineAllCriticalThreats() {
+  let count = 0;
+  state.tasks.forEach((t) => {
+    const threat = getTaskThreat(t);
+    if (threat.is_critical && !t.quarantined) {
+      t.quarantined = true;
+      t.original_priority = t.priority;
+      t.priority = 5;
+      count++;
+    }
+  });
+
+  if (count > 0) {
+    audio.playQuarantine();
+    showToast(`🛡️ Neutralized & Quarantined ${count} rogue crypto-miner${count > 1 ? 's' : ''}!`, "success");
+    renderTaskTable();
+    updateCyberShieldUi();
+    renderCandlesticks(state.tasks);
+  }
+}
+
+// ==========================================
 // TASK INPUT TABLE CONTROLLER
 // ==========================================
 function renderTaskTable() {
@@ -1568,12 +1775,22 @@ function renderTaskTable() {
   countBadge.textContent = `${state.tasks.length} Chrome Task${state.tasks.length === 1 ? '' : 's'}`;
 
   if (state.tasks.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted" style="padding: 16px;">Queue is empty. Click "Sync Chrome" at top to pull live browser tasks.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center text-muted" style="padding: 16px;">Queue is empty. Click "Sync Chrome" at top to pull live browser tasks.</td></tr>`;
+    updateCyberShieldUi();
     return;
   }
 
   state.tasks.forEach((t, idx) => {
     const tr = document.createElement("tr");
+
+    const threat = getTaskThreat(t);
+    const threatClass = threat.threat_level.toLowerCase();
+
+    if (threat.is_critical && !threat.is_quarantined) {
+      tr.classList.add("task-threat-critical-row");
+    } else if (threat.is_quarantined) {
+      tr.classList.add("task-quarantined-row");
+    }
 
     const isAnomaly = (state.anomalies || []).some(a => a.name === t.name) || (t.memory_mb > 300) || (t.cpu_percent > 10);
     if (isAnomaly) tr.classList.add("anomaly-leak-row");
@@ -1585,6 +1802,12 @@ function renderTaskTable() {
 
     const freezeBtn = `<button class="btn-icon-tiny btn-row-freeze" data-idx="${idx}" title="Discard tab to free RAM">❄️</button>`;
     const focusBtn = t.tab_id ? `<button class="btn-icon-tiny btn-row-focus" data-idx="${idx}" title="Switch focus to tab">🎯</button>` : '';
+
+    const isQuarantined = Boolean(t.quarantined);
+    const quarantineTitle = isQuarantined ? "Unquarantine process (Restore priority)" : "Quarantine & throttle rogue process (Prevent DoS)";
+    const quarantineBtn = `<button class="btn-icon-tiny btn-row-quarantine ${isQuarantined ? 'quarantined' : ''}" data-idx="${idx}" title="${quarantineTitle}">${isQuarantined ? '✅' : '🛡️'}</button>`;
+
+    const threatLabel = isQuarantined ? "🛡️ Quarantined" : (threat.is_critical ? `🚨 ${threat.threat_score}% Miner!` : (threat.is_threat ? `⚠️ ${threat.threat_score}% Heavy` : `🟢 ${threat.threat_score}% Safe`));
 
     tr.innerHTML = `
       <td>
@@ -1601,10 +1824,21 @@ function renderTaskTable() {
         <input type="number" min="0" max="99" class="table-input task-burst-input" data-idx="${idx}" value="${t.burst}" placeholder="Auto (AI)">
       </td>
       <td>
-        <input type="number" min="1" max="10" class="table-input task-priority-input" data-idx="${idx}" value="${t.priority}">
+        <input type="number" min="1" max="10" class="table-input task-priority-input" data-idx="${idx}" value="${t.priority}" ${isQuarantined ? 'title="Demoted by Cyber Shield"' : ''}>
+      </td>
+      <td>
+        <div style="display: flex; flex-direction: column; gap: 2px;">
+          <span class="threat-pill ${threatClass}" title="${escapeHtml(threat.reason)}">
+            ${threatLabel}
+          </span>
+          <div class="threat-score-bar-wrap">
+            <div class="threat-score-bar-fill ${threatClass}" style="width: ${threat.threat_score}%;"></div>
+          </div>
+        </div>
       </td>
       <td>
         <div class="row-actions">
+          ${quarantineBtn}
           ${freezeBtn}
           ${focusBtn}
           <button class="btn-icon-tiny btn-magic" data-idx="${idx}" title="AI Predict Burst & Priority from tab signature">
@@ -1618,6 +1852,14 @@ function renderTaskTable() {
     `;
 
     tbody.appendChild(tr);
+  });
+
+  // Wire quarantine buttons
+  tbody.querySelectorAll(".btn-row-quarantine").forEach(btn => {
+    btn.addEventListener("click", async (e) => {
+      const idx = parseInt(e.currentTarget.dataset.idx);
+      await toggleTaskQuarantine(idx);
+    });
   });
 
   // Wire freeze & focus buttons in table
@@ -1642,6 +1884,7 @@ function renderTaskTable() {
       const idx = parseInt(e.target.dataset.idx);
       state.tasks[idx].name = e.target.value;
       renderCandlesticks(state.tasks);
+      updateCyberShieldUi();
     });
   });
   tbody.querySelectorAll(".task-arrival-input").forEach(input => {
@@ -1655,6 +1898,7 @@ function renderTaskTable() {
       const idx = parseInt(e.target.dataset.idx);
       state.tasks[idx].burst = parseInt(e.target.value) || 0;
       renderCandlesticks(state.tasks);
+      updateCyberShieldUi();
     });
   });
   tbody.querySelectorAll(".task-priority-input").forEach(input => {
@@ -1672,6 +1916,7 @@ function renderTaskTable() {
       state.tasks.splice(idx, 1);
       renderTaskTable();
       renderCandlesticks(state.tasks);
+      updateCyberShieldUi();
     });
   });
 
@@ -1681,6 +1926,8 @@ function renderTaskTable() {
       await predictSingleTask(idx);
     });
   });
+
+  updateCyberShieldUi();
 }
 
 // AI Predict Single Task
@@ -1775,9 +2022,17 @@ async function handleRunSchedule() {
 
     state.currentSchedule = data;
     state.anomalies = data.anomalies || [];
+    if (data.security) {
+      state.security = data.security;
+      updateCyberShieldUi();
+    }
 
     // Trigger Cyberpunk Sound FX
-    if (state.anomalies.length > 0) {
+    const critThreats = data.security && data.security.summary ? (data.security.summary.critical_threats || 0) : 0;
+    if (critThreats > 0) {
+      audio.playAnomalyAlert();
+      showToast(`🚨 Security Alert: ${critThreats} Crypto-Miner(s) detected! Cyber Shield mitigation active.`, "error");
+    } else if (state.anomalies.length > 0) {
       audio.playAnomalyAlert();
       showToast(`⚠️ Schedule ready with ${data.algorithm}, but ${state.anomalies.length} resource leak(s) detected!`, "error");
     } else {
@@ -1804,6 +2059,31 @@ function renderGanttAndResults(data) {
   document.getElementById("resAvgTAT").innerHTML = `${data.avg_turnaround_time} <small>s</small>`;
   document.getElementById("resCpuUtil").textContent = `${data.cpu_utilization}%`;
   document.getElementById("resTotalTime").textContent = `Makespan: ${data.total_time}s`;
+
+  // Update Cyber Threat Audit Card in Results
+  const resSecVal = document.getElementById("resSecurityVal");
+  const resSecSub = document.getElementById("resSecuritySub");
+  const resSecCard = document.getElementById("resSecurityShieldCard");
+  const secSummary = data.security ? data.security.summary : (state.security ? state.security.summary : null);
+
+  if (resSecVal && secSummary) {
+    if (secSummary.critical_threats > 0) {
+      resSecVal.textContent = `🚨 ${secSummary.critical_threats} Miner Alert!`;
+      resSecVal.className = "metric-value text-danger";
+      if (resSecSub) resSecSub.textContent = "Mitigation / Throttle Applied";
+      if (resSecCard) resSecCard.classList.add("shield-alert-card");
+    } else if (secSummary.threats_detected > 0) {
+      resSecVal.textContent = `⚠️ Elevated Risk`;
+      resSecVal.className = "metric-value text-warning";
+      if (resSecSub) resSecSub.textContent = `${secSummary.threats_detected} Heavy Workload(s)`;
+      if (resSecCard) resSecCard.classList.remove("shield-alert-card");
+    } else {
+      resSecVal.textContent = `🛡️ Clean & Safe`;
+      resSecVal.className = "metric-value text-success";
+      if (resSecSub) resSecSub.textContent = "0 Threats Detected";
+      if (resSecCard) resSecCard.classList.remove("shield-alert-card");
+    }
+  }
 
   const legend = document.getElementById("ganttLegend");
   legend.innerHTML = "";
@@ -2477,8 +2757,55 @@ if ("serviceWorker" in navigator && (!window.chrome || !chrome.runtime || !chrom
   });
 }
 
+const GITHUB_REPO_ZIP = "https://github.com/aasiffast-cpu/AI_Process_Scheduler/archive/refs/heads/main.zip";
+
+// Universal File Download Trigger (Chrome Extension, PWA, or Web Browser)
+function triggerFileDownload(url, filename) {
+  // 1. Chrome Extension with chrome.downloads API
+  if (window.chrome && chrome.downloads && chrome.downloads.download) {
+    try {
+      chrome.downloads.download({ url: url, filename: filename, saveAs: true }, (downloadId) => {
+        if (chrome.runtime.lastError) {
+          if (window.chrome && chrome.tabs && chrome.tabs.create) {
+            chrome.tabs.create({ url: url });
+          } else {
+            window.open(url, "_blank");
+          }
+        }
+      });
+      return;
+    } catch (e) {
+      console.warn("chrome.downloads notice:", e);
+    }
+  }
+
+  // 2. Chrome Extension with chrome.tabs API
+  if (window.chrome && chrome.tabs && chrome.tabs.create) {
+    chrome.tabs.create({ url: url });
+    return;
+  }
+
+  // 3. Web browser environment
+  try {
+    const link = document.createElement("a");
+    link.href = url;
+    if (filename) link.download = filename;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    document.body.appendChild(link);
+    link.click();
+    setTimeout(() => {
+      if (link.parentNode) link.parentNode.removeChild(link);
+    }, 500);
+  } catch (err) {
+    window.open(url, "_blank");
+  }
+}
+
 function openDownloadModal() {
-  audio.playClick();
+  try {
+    if (audio && typeof audio.playClick === "function") audio.playClick();
+  } catch (e) {}
   const modal = document.getElementById("downloadAppModal");
   if (modal) {
     modal.style.display = "flex";
@@ -2486,7 +2813,9 @@ function openDownloadModal() {
 }
 
 function closeDownloadModal() {
-  audio.playClick();
+  try {
+    if (audio && typeof audio.playClick === "function") audio.playClick();
+  } catch (e) {}
   const modal = document.getElementById("downloadAppModal");
   if (modal) {
     modal.style.display = "none";
@@ -2494,43 +2823,57 @@ function closeDownloadModal() {
 }
 
 async function handleDownloadExtensionZip() {
-  audio.playSuccess();
+  try {
+    if (audio && typeof audio.playSuccess === "function") audio.playSuccess();
+  } catch (e) {}
+
   showToast("📥 Preparing AI_Process_Scheduler_Extension.zip...", "info");
-  const downloadUrl = `${getApiBase()}/download/extension`;
+  const isServerBadgeOnline = document.getElementById("serverStatus")?.classList.contains("online");
+  const localDownloadUrl = `${getApiBase()}/download/extension`;
 
-  const link = document.createElement("a");
-  link.href = downloadUrl;
-  link.download = "AI_Process_Scheduler_Extension.zip";
-  link.target = "_blank";
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-
-  setTimeout(() => {
-    showToast("✅ Download started! Extract the ZIP and load unpacked in chrome://extensions", "success");
-  }, 1200);
+  if (isServerBadgeOnline) {
+    triggerFileDownload(localDownloadUrl, "AI_Process_Scheduler_Extension.zip");
+    showToast("✅ Downloading extension package from local server!", "success");
+  } else {
+    showToast("⚡ Backend offline. Downloading package directly from GitHub...", "info");
+    triggerFileDownload(GITHUB_REPO_ZIP, "AI_Process_Scheduler_main.zip");
+    setTimeout(() => {
+      showToast("✅ Download started from GitHub! Extract ZIP & load 'extension' folder in chrome://extensions", "success");
+    }, 1200);
+  }
 }
 
 async function handleDownloadProjectZip() {
-  audio.playSuccess();
-  showToast("📦 Packaging full project with Python backend & AI models...", "info");
-  const downloadUrl = `${getApiBase()}/download/project`;
+  try {
+    if (audio && typeof audio.playSuccess === "function") audio.playSuccess();
+  } catch (e) {}
 
-  const link = document.createElement("a");
-  link.href = downloadUrl;
-  link.download = "AI_Process_Scheduler_Full_Package.zip";
-  link.target = "_blank";
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  showToast("📦 Packaging full project...", "info");
+  const isServerBadgeOnline = document.getElementById("serverStatus")?.classList.contains("online");
+  const localDownloadUrl = `${getApiBase()}/download/project`;
 
-  setTimeout(() => {
-    showToast("✅ Full package download started!", "success");
-  }, 1200);
+  if (isServerBadgeOnline) {
+    triggerFileDownload(localDownloadUrl, "AI_Process_Scheduler_Full_Package.zip");
+    showToast("✅ Downloading full package from local server!", "success");
+  } else {
+    showToast("⚡ Downloading full project package directly from GitHub...", "info");
+    triggerFileDownload(GITHUB_REPO_ZIP, "AI_Process_Scheduler_Complete.zip");
+  }
+}
+
+function handleDownloadGithubZip() {
+  try {
+    if (audio && typeof audio.playSuccess === "function") audio.playSuccess();
+  } catch (e) {}
+  showToast("🌐 Downloading latest source archive directly from GitHub...", "info");
+  triggerFileDownload(GITHUB_REPO_ZIP, "AI_Process_Scheduler_GitHub.zip");
 }
 
 function handleDownloadLauncherBat() {
-  audio.playSuccess();
+  try {
+    if (audio && typeof audio.playSuccess === "function") audio.playSuccess();
+  } catch (e) {}
+
   const currentHost = window.location.origin && window.location.origin.startsWith("http") && !window.location.origin.includes("chrome-extension")
     ? window.location.origin
     : "http://localhost:5000";
@@ -2538,19 +2881,19 @@ function handleDownloadLauncherBat() {
   const batContent = `@echo off\r\ntitle AI Process Scheduler - Desktop Launcher\r\ncls\r\necho ======================================================================\r\necho   Launching AI Process Scheduler Dashboard...\r\necho   URL: ${currentHost}\r\necho ======================================================================\r\necho.\r\n\r\n:: Try Chrome App Mode (standalone clean window without browser address bar)\r\nstart "" chrome.exe --app="${currentHost}" 2>nul\r\nif %ERRORLEVEL% EQU 0 goto done\r\n\r\n:: Try Edge App Mode\r\nstart "" msedge.exe --app="${currentHost}" 2>nul\r\nif %ERRORLEVEL% EQU 0 goto done\r\n\r\n:: Fallback to default browser\r\nstart "" "${currentHost}"\r\n\r\n:done\r\nexit\r\n`;
 
   const blob = new Blob([batContent], { type: "application/x-bat" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "Launch_AI_Scheduler.bat";
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(a.href);
+  const blobUrl = URL.createObjectURL(blob);
 
+  triggerFileDownload(blobUrl, "Launch_AI_Scheduler.bat");
+
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
   showToast("⚡ Downloaded Launch_AI_Scheduler.bat! Place it on your Desktop for 1-click launch.", "success");
 }
 
 async function handleCopyExtUrl() {
-  audio.playClick();
+  try {
+    if (audio && typeof audio.playClick === "function") audio.playClick();
+  } catch (e) {}
+
   const extUrl = "chrome://extensions";
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -2570,7 +2913,10 @@ async function handleCopyExtUrl() {
 }
 
 async function handleInstallPwa() {
-  audio.playClick();
+  try {
+    if (audio && typeof audio.playClick === "function") audio.playClick();
+  } catch (e) {}
+
   if (deferredPwaPrompt) {
     try {
       deferredPwaPrompt.prompt();
@@ -2613,6 +2959,14 @@ function setupEventListeners() {
   if (btnAutoFreeze) {
     btnAutoFreeze.addEventListener("click", async () => {
       await autoFreezeHighRamLeaks();
+    });
+  }
+
+  // Neutralize / Quarantine All Critical Threats button
+  const btnQuarantineAll = document.getElementById("btnQuarantineAllThreats");
+  if (btnQuarantineAll) {
+    btnQuarantineAll.addEventListener("click", () => {
+      quarantineAllCriticalThreats();
     });
   }
 

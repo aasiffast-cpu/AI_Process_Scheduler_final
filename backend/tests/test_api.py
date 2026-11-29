@@ -98,3 +98,36 @@ def test_history_endpoints(client):
     # Delete history entry
     del_res = client.delete(f"/api/history/{entry_id}")
     assert del_res.status_code == 200
+
+
+def test_security_threats_endpoint(client):
+    payload = {
+        "tasks": [
+            {"name": "Monero Wasm Miner", "burst": 18, "cpu_percent": 22.0, "memory_mb": 50},
+            {"name": "Normal YouTube Stream", "burst": 5, "cpu_percent": 2.0, "memory_mb": 120}
+        ]
+    }
+    res = client.post("/api/security/threats", json=payload)
+    assert res.status_code == 200
+    data = res.get_json()
+    assert "security" in data
+    sec = data["security"]
+    assert sec["summary"]["threats_detected"] >= 1
+    assert sec["summary"]["critical_threats"] >= 1
+    # Check that Monero Miner was flagged
+    threats = sec["threats"]
+    miner_task = next(t for t in threats if "Miner" in t["name"])
+    assert miner_task["is_critical"] is True
+    assert miner_task["threat_score"] >= 70.0
+
+
+def test_security_quarantine_endpoint(client):
+    payload = {
+        "name": "Rogue Wasm Miner",
+        "action": "quarantine"
+    }
+    res = client.post("/api/security/quarantine", json=payload)
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["quarantined"] is True
+    assert "isolated" in data["message"].lower()

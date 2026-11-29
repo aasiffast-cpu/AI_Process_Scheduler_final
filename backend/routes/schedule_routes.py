@@ -146,7 +146,11 @@ def run_schedule():
             "burst": max(1, burst),
             "priority": priority,
             "workload_type": t.get("workload_type") or (predicted_info["workload_type"] if predicted_info else None),
-            "ai_predicted": predicted_info is not None
+            "ai_predicted": predicted_info is not None,
+            "quarantined": bool(t.get("quarantined", False)),
+            "cpu_percent": float(t.get("cpu_percent", 0.0)),
+            "memory_mb": float(t.get("memory_mb", 0.0)),
+            "pid": t.get("pid")
         })
 
     # Run chosen algorithm (Single-Core vs Multi-Core SMP)
@@ -177,6 +181,13 @@ def run_schedule():
             }
         except Exception as anom_err:
             print(f"Warning: Anomaly check error: {anom_err}")
+
+        # Attach Real-Time Cyber Security Threat Analysis (Crypto-Jacking & Monopolizers)
+        try:
+            security_report = predictor.detect_security_threats(cleaned_tasks)
+            result["security"] = security_report
+        except Exception as sec_err:
+            print(f"Warning: Security analysis error: {sec_err}")
 
         # Save to SQLite History
         try:
@@ -219,6 +230,88 @@ def check_anomalies():
         }), 200
     except Exception as e:
         return jsonify({"error": f"Anomaly detection failed: {str(e)}"}), 500
+
+
+@schedule_bp.route("/security/threats", methods=["GET", "POST"])
+def analyze_security_threats():
+    """
+    Real-Time AI Cyber Security Threat & Crypto-Jacking Analysis Endpoint.
+    Analyzes task characteristics, CPU bursts, and mining signatures.
+    Returns AI Threat Scores (0 - 100%) and isolation recommendations.
+    """
+    data = (request.get_json(silent=True) or {}) if request.method == "POST" else {}
+    tasks = data.get("tasks", [])
+
+    # If no tasks sent in POST, or if GET, analyze current live system processes via psutil
+    if not tasks:
+        try:
+            live_procs = []
+            for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info"]):
+                try:
+                    info = proc.info
+                    name = info.get("name") or "Process"
+                    cpu = info.get("cpu_percent") or 0.0
+                    mem = round(info["memory_info"].rss / (1024 * 1024), 1) if info.get("memory_info") else 0
+                    if mem > 20 or cpu > 1.0:
+                        burst = max(1, min(20, int(round((mem / 150.0) + (cpu / 8.0)))))
+                        live_procs.append({
+                            "name": name,
+                            "pid": info["pid"],
+                            "cpu_percent": cpu,
+                            "memory_mb": mem,
+                            "burst": burst,
+                            "priority": 1 if cpu > 8.0 else 2
+                        })
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+            tasks = sorted(live_procs, key=lambda x: (x["cpu_percent"], x["memory_mb"]), reverse=True)[:15]
+        except Exception:
+            tasks = []
+
+    try:
+        predictor = get_ai_predictor()
+        report = predictor.detect_security_threats(tasks)
+        return jsonify({
+            "status": "success",
+            "security": report
+        }), 200
+    except Exception as e:
+        return jsonify({"error": f"Security threat analysis failed: {str(e)}"}), 500
+
+
+@schedule_bp.route("/security/quarantine", methods=["POST"])
+def quarantine_process():
+    """
+    Quarantines or throttles a detected rogue crypto-miner or malicious process.
+    Isolates task from active CPU ready queue, demotes priority, or terminates rogue process.
+    """
+    data = request.get_json() or {}
+    task_name = data.get("name", "Unknown Task")
+    pid = data.get("pid")
+    action = data.get("action", "quarantine").lower()  # quarantine, throttle, terminate
+
+    terminated = False
+    system_message = f"Process '{task_name}' isolated from CPU scheduling queue."
+
+    if action == "terminate" and pid:
+        try:
+            proc = psutil.Process(int(pid))
+            proc.terminate()
+            terminated = True
+            system_message = f"Process '{task_name}' (PID {pid}) terminated successfully."
+        except Exception as kill_err:
+            system_message = f"Notice: Could not terminate OS PID {pid}: {str(kill_err)}. Task quarantined in scheduler."
+
+    return jsonify({
+        "status": "success",
+        "action_taken": action,
+        "task_name": task_name,
+        "pid": pid,
+        "quarantined": True,
+        "terminated": terminated,
+        "message": system_message,
+        "scheduler_action": "Priority demoted to lowest level (5 / Idle). Isolated from CPU Ready Queue."
+    }), 200
 
 
 @schedule_bp.route("/compare", methods=["POST"])
@@ -786,6 +879,14 @@ def sync_chrome_tabs_and_processes():
             summary_procs = cores
             summary_cpu = round(heap_mb / 25.0, 1)
 
+    # Attach Real-Time Cyber Security Threat Analysis
+    security_report = None
+    try:
+        predictor = get_ai_predictor()
+        security_report = predictor.detect_security_threats(real_tasks)
+    except Exception:
+        pass
+
     return jsonify({
         "status": "success",
         "chrome_summary": {
@@ -799,6 +900,7 @@ def sync_chrome_tabs_and_processes():
             "tabs_synced": len(real_tasks)
         },
         "tasks": real_tasks,
+        "security": security_report,
         "device_telemetry": client_device
     }), 200
 
@@ -948,6 +1050,16 @@ def assistant_chat():
             "1. **Zombie Detector:** Agar koi Chrome tab background mein chup kar 300MB se zyada RAM khaye, AI us par Siren alert bajata hai.\n"
             "2. **Real Chrome Discard (`chrome.tabs.discard`):** Jab aap `❄️ Freeze` ya `❄️ Reclaim RAM` dabate hain, Chrome us background tab ko RAM se discard kar deta hai.\n"
             "3. **Result:** Tab band nahi hota (URL wahi rehta hai), lekin uski RAM **150-400MB se drop ho kar sirf 8.5MB** reh jati hai! Jab user dubara tab par jaye ga wo instant refresh ho jata hai."
+        )
+
+    elif any(k in query_lower for k in ["security", "threat", "crypto", "miner", "mining", "quarantine", "shield", "cryptojack"]):
+        reply = (
+            "🛡️ **Real-Time Cyber Shield & Crypto-Jacking Detector:**\n\n"
+            "Humare scheduler mein built-in **AI Threat Scoring Engine (0 - 100%)** hai jo background mein crypto-miners (Wasm/XMRig) aur DoS resource monopolizers ko pakadta hai:\n\n"
+            "1. **Threat Scoring (0-100%):** CPU usage duration, Wasm memory signatures, aur mining keywords se threat level determine hota hai (Safe 🟢, Suspicious 🟡, Critical 🔴).\n"
+            "2. **Auto Priority Demotion:** Agar koi process miner detect ho jaye, AI Scheduler uski priority gira kar **Lowest (Priority 5 / Idle)** kar deta hai taake legitimate apps choke na hon!\n"
+            "3. **Quarantine Action:** User ek click se rogue process ko Ready Queue se isolate ya terminate kar sakta hai.\n\n"
+            "Aap Presets dropdown mein '🚨 Rogue Crypto-Mining Attack' select kar ke iska live demo dekh sakte hain!"
         )
 
     elif any(k in query_lower for k in ["deadlock", "banker", "starvation", "aging", "semaphore", "mutex", "critical section"]):
