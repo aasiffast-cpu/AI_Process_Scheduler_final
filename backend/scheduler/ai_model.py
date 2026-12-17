@@ -16,7 +16,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import mean_absolute_error, r2_score
 
-from config import Config
+from config import Config, DATA_DIR
 
 
 WORKLOAD_PROFILES = {
@@ -63,9 +63,39 @@ class AIPredictor:
     def __init__(self, model_path: str = None, dataset_path: str = None):
         self.model_path = model_path or Config.MODEL_PATH
         self.dataset_path = dataset_path or Config.DATASET_PATH
+        self.writable_model_path = model_path or getattr(Config, "WRITABLE_MODEL_PATH", os.path.join(DATA_DIR, "model.pkl"))
+        self.writable_dataset_path = dataset_path or getattr(Config, "WRITABLE_DATASET_PATH", os.path.join(DATA_DIR, "training_data.csv"))
         self.pipeline: Pipeline = None
         self.last_metrics: Dict[str, Any] = {}
         self._load_or_train()
+
+    def _safe_write_csv(self, df: pd.DataFrame) -> str:
+        """Writes training CSV to a writable path (/tmp on serverless), never failing on read-only FS."""
+        for candidate in dict.fromkeys([self.writable_dataset_path, self.dataset_path, os.path.join("/tmp", "training_data.csv")]):
+            try:
+                parent = os.path.dirname(candidate)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                df.to_csv(candidate, index=False)
+                self.dataset_path = candidate
+                return candidate
+            except OSError:
+                continue
+        return ""
+
+    def _safe_dump_model(self, pipeline: Pipeline) -> str:
+        """Persists trained pipeline to a writable path (/tmp on serverless), keeping in-memory fallback."""
+        for candidate in dict.fromkeys([self.writable_model_path, self.model_path, os.path.join("/tmp", "model.pkl")]):
+            try:
+                parent = os.path.dirname(candidate)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                joblib.dump(pipeline, candidate)
+                self.model_path = candidate
+                return candidate
+            except OSError:
+                continue
+        return ""
 
     def collect_live_os_samples(self, limit: int = 30) -> List[Dict[str, Any]]:
         """Samples real running OS processes via LiveOSMonitor for grounded online learning."""
@@ -123,8 +153,9 @@ class AIPredictor:
             })
 
         df = pd.DataFrame(records)
-        df.to_csv(self.dataset_path, index=False)
-        print(f"Generated synthetic training data with {len(df)} samples at {self.dataset_path}")
+        saved_at = self._safe_write_csv(df)
+        if saved_at:
+            print(f"Generated synthetic training data with {len(df)} samples at {saved_at}")
         return df
 
     def train_model(self, df: pd.DataFrame = None) -> Dict[str, Any]:
@@ -162,8 +193,8 @@ class AIPredictor:
         mae = mean_absolute_error(y_test, y_pred)
         r2 = r2_score(y_test, y_pred)
 
-        # Save model
-        joblib.dump(pipeline, self.model_path)
+        # Save model to writable storage (/tmp on Vercel, backend/data locally)
+        self._safe_dump_model(pipeline)
         self.pipeline = pipeline
 
         feature_importances = self._extract_feature_importances(pipeline)
@@ -327,10 +358,7 @@ class AIPredictor:
         if new_rows:
             df = pd.concat([df, pd.DataFrame(new_rows)], ignore_index=True)
             if save_dataset:
-                try:
-                    df.to_csv(self.dataset_path, index=False)
-                except Exception:
-                    pass
+                self._safe_write_csv(df)
 
         after = self.train_model(df)
         return {
@@ -341,14 +369,16 @@ class AIPredictor:
         }
 
     def _load_or_train(self):
-        """Loads existing model from disk, or triggers training"""
-        if os.path.exists(self.model_path):
-            try:
-                self.pipeline = joblib.load(self.model_path)
-                print(f"Loaded existing AI model from {self.model_path}")
-                return
-            except Exception as e:
-                print(f"Failed to load existing model ({e}), retraining...")
+        """Loads existing model from writable or bundled path, or trains in-memory/writable fallback."""
+        for candidate in dict.fromkeys([self.writable_model_path, self.model_path]):
+            if candidate and os.path.exists(candidate):
+                try:
+                    self.pipeline = joblib.load(candidate)
+                    self.model_path = candidate
+                    print(f"Loaded existing AI model from {candidate}")
+                    return
+                except Exception as e:
+                    print(f"Failed to load existing model from {candidate} ({e}), trying fallback...")
 
         self.train_model()
 

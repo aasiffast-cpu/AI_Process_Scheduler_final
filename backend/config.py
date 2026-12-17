@@ -19,10 +19,16 @@ class Config:
     
     # Read model from static data folder, fallback to DATA_DIR
     _bundled_model = os.path.join(BASE_DIR, "data", "model.pkl")
-    MODEL_PATH = _bundled_model if os.path.exists(_bundled_model) else os.path.join(DATA_DIR, "model.pkl")
-    
+    WRITABLE_MODEL_PATH = os.path.join(DATA_DIR, "model.pkl")
+    MODEL_PATH = WRITABLE_MODEL_PATH if os.path.exists(WRITABLE_MODEL_PATH) else (
+        _bundled_model if os.path.exists(_bundled_model) else WRITABLE_MODEL_PATH
+    )
+
     _bundled_dataset = os.path.join(BASE_DIR, "data", "training_data.csv")
-    DATASET_PATH = _bundled_dataset if os.path.exists(_bundled_dataset) else os.path.join(DATA_DIR, "training_data.csv")
+    WRITABLE_DATASET_PATH = os.path.join(DATA_DIR, "training_data.csv")
+    DATASET_PATH = WRITABLE_DATASET_PATH if os.path.exists(WRITABLE_DATASET_PATH) else (
+        _bundled_dataset if os.path.exists(_bundled_dataset) else WRITABLE_DATASET_PATH
+    )
     
     HOST = os.environ.get("HOST", "0.0.0.0")
     PORT = int(os.environ.get("PORT", 5000))
