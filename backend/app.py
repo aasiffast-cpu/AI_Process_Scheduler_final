@@ -159,4 +159,4 @@ if __name__ == "__main__":
         print(f"[WARN] AI predictor warmup notice: {e}")
 
     app = create_app()
-    app.run(host=Config.HOST, port=Config.PORT, debug=Config.DEBUG)
+    app.run(host=Config.HOST, port=Config.PORT, debug=Config.DEBUG, use_reloader=False, threaded=True)

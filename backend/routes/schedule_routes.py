@@ -6,6 +6,7 @@ Handles scheduling, AI prediction, comparison, history, and real system process 
 import io
 import json
 import os
+import re
 import zipfile
 import psutil
 from flask import Blueprint, request, jsonify, send_file, Response
@@ -13,13 +14,27 @@ from flask import Blueprint, request, jsonify, send_file, Response
 from scheduler.algorithms import (
     schedule_fcfs,
     schedule_sjf_non_preemptive,
+    schedule_srtf,
     schedule_round_robin,
     schedule_priority_non_preemptive,
+    schedule_priority_preemptive,
+    schedule_mlfq,
     schedule_ai_mode,
     schedule_multicore,
+    schedule_with_io_lifecycle,
+    analyze_and_resolve_deadlocks,
+    build_algorithm_race,
+    simulate_what_if,
     compare_all_algorithms,
 )
 from scheduler.ai_model import get_ai_predictor
+from scheduler.rl_agent import get_rl_agent
+from scheduler.os_telemetry import get_os_monitor, PROTECTED_PROCS as OS_PROTECTED_PROCS
+from scheduler.os_governor import (
+    get_os_governor,
+    get_stress_manager,
+    trim_process_working_sets,
+)
 from models.db_models import ScheduleHistory
 
 schedule_bp = Blueprint("schedule_bp", __name__)
@@ -102,10 +117,24 @@ def run_schedule():
     algorithm = (data.get("algorithm") or "fcfs").strip().lower()
     time_quantum = data.get("time_quantum", 2)
     num_cores = int(data.get("num_cores", 1))
+    context_switch_cost = float(data.get("context_switch_cost", 0.0) or 0.0)
+    power_mode = (data.get("power_mode") or "balanced").strip().lower()
+    auto_resolve_deadlock = bool(data.get("auto_resolve_deadlock", False))
+    enable_io_lifecycle = bool(data.get("enable_io_lifecycle", False))
     tasks = data.get("tasks", [])
 
     if not isinstance(tasks, list) or len(tasks) == 0:
         return jsonify({"error": "Task list must contain at least 1 task"}), 400
+
+    # Real-Time Green OS Adaptive Power Mode via host battery/CPU telemetry
+    hw_telemetry = None
+    try:
+        hw_telemetry = get_os_monitor().get_hardware_telemetry()
+        if power_mode in ("auto", "auto_green"):
+            power_mode = hw_telemetry.get("recommended_power_mode", "balanced")
+    except Exception:
+        if power_mode in ("auto", "auto_green"):
+            power_mode = "balanced"
 
     # Sanitize and validate tasks
     cleaned_tasks = []
@@ -144,32 +173,83 @@ def run_schedule():
             "name": name,
             "arrival": arrival,
             "burst": max(1, burst),
+            "io_burst": max(0, int(t.get("io_burst", 0) or 0)),
             "priority": priority,
             "workload_type": t.get("workload_type") or (predicted_info["workload_type"] if predicted_info else None),
             "ai_predicted": predicted_info is not None,
             "quarantined": bool(t.get("quarantined", False)),
             "cpu_percent": float(t.get("cpu_percent", 0.0)),
             "memory_mb": float(t.get("memory_mb", 0.0)),
+            "io_write_kbps": float(t.get("io_write_kbps", 0.0) or 0.0),
+            "num_children": int(t.get("num_children", 0) or 0),
+            "net_connections": int(t.get("net_connections", 0) or 0),
+            "affinity_cores": t.get("affinity_cores"),
+            "resource_hold": t.get("resource_hold"),
+            "resource_wait": t.get("resource_wait"),
             "pid": t.get("pid")
         })
 
-    # Run chosen algorithm (Single-Core vs Multi-Core SMP)
+    # Deadlock & Priority Inversion Check (+ optional Priority Inheritance resolution)
+    deadlock_report = analyze_and_resolve_deadlocks(cleaned_tasks, auto_resolve=auto_resolve_deadlock)
+    if auto_resolve_deadlock and deadlock_report.get("resolved_tasks"):
+        cleaned_tasks = deadlock_report["resolved_tasks"]
+
+    # Run chosen algorithm (Single-Core vs Multi-Core SMP vs 5-State I/O vs RL Agent)
     try:
+        has_io_bursts = enable_io_lifecycle or any(t.get("io_burst", 0) > 0 for t in cleaned_tasks)
         if num_cores > 1:
-            result = schedule_multicore(cleaned_tasks, num_cores=num_cores, algorithm=algorithm)
+            result = schedule_multicore(
+                cleaned_tasks,
+                num_cores=num_cores,
+                algorithm=algorithm,
+                context_switch_cost=context_switch_cost,
+                power_mode=power_mode
+            )
+            if has_io_bursts:
+                io_sim = schedule_with_io_lifecycle(cleaned_tasks, algorithm=algorithm, power_mode=power_mode)
+                result["io_blocks"] = io_sim.get("io_blocks", [])
+                result["five_state_trace"] = io_sim.get("five_state_trace", [])
+        elif algorithm in ["rl", "rl_agent", "qlearning"]:
+            result = get_rl_agent().schedule(cleaned_tasks, context_switch_cost=context_switch_cost, power_mode=power_mode)
+        elif has_io_bursts and algorithm not in ("rr", "round_robin", "roundrobin", "mlfq", "feedback"):
+            result = schedule_with_io_lifecycle(cleaned_tasks, algorithm=algorithm, power_mode=power_mode)
         elif algorithm == "fcfs":
-            result = schedule_fcfs(cleaned_tasks)
-        elif algorithm in ["sjf", "srtf"]:
-            result = schedule_sjf_non_preemptive(cleaned_tasks)
+            result = schedule_fcfs(cleaned_tasks, context_switch_cost=context_switch_cost, power_mode=power_mode)
+        elif algorithm == "sjf":
+            result = schedule_sjf_non_preemptive(cleaned_tasks, context_switch_cost=context_switch_cost, power_mode=power_mode)
+        elif algorithm == "srtf":
+            result = schedule_srtf(cleaned_tasks, context_switch_cost=context_switch_cost, power_mode=power_mode)
         elif algorithm in ["rr", "round_robin", "roundrobin"]:
-            result = schedule_round_robin(cleaned_tasks, time_quantum)
+            result = schedule_round_robin(cleaned_tasks, time_quantum, context_switch_cost=context_switch_cost, power_mode=power_mode)
         elif algorithm in ["priority", "prio"]:
-            result = schedule_priority_non_preemptive(cleaned_tasks)
+            result = schedule_priority_non_preemptive(cleaned_tasks, context_switch_cost=context_switch_cost, power_mode=power_mode)
+        elif algorithm in ["priority_preemptive", "prio_preemptive"]:
+            result = schedule_priority_preemptive(cleaned_tasks, context_switch_cost=context_switch_cost, power_mode=power_mode)
+        elif algorithm in ["mlfq", "feedback"]:
+            q0 = max(1, int(time_quantum or 2))
+            result = schedule_mlfq(cleaned_tasks, q0=q0, q1=q0 * 2, context_switch_cost=context_switch_cost, power_mode=power_mode)
         elif algorithm in ["ai", "ai_mode", "smart"]:
             preds = predictor.predict_multiple(cleaned_tasks)
-            result = schedule_ai_mode(cleaned_tasks, preds)
+            result = schedule_ai_mode(cleaned_tasks, preds, context_switch_cost=context_switch_cost, power_mode=power_mode)
         else:
-            return jsonify({"error": f"Unknown algorithm '{algorithm}'. Choose from: fcfs, sjf, rr, priority, ai"}), 400
+            return jsonify({"error": f"Unknown algorithm '{algorithm}'. Choose from: fcfs, sjf, srtf, rr, priority, priority_preemptive, mlfq, ai, rl"}), 400
+
+        result["deadlock_analysis"] = deadlock_report
+        if hw_telemetry:
+            result["hardware_telemetry"] = hw_telemetry
+
+        # Attach AI Model XAI metrics summary
+        try:
+            m = predictor.get_model_metrics()
+            result["ai_model_stats"] = {
+                "model_type": m.get("model_type"),
+                "r2_score": m.get("r2_score"),
+                "mae": m.get("mae"),
+                "samples": m.get("samples"),
+                "feature_importances": m.get("feature_importances", [])
+            }
+        except Exception:
+            pass
 
         # Attach AI Anomaly & Memory Leak Detection
         try:
@@ -242,29 +322,24 @@ def analyze_security_threats():
     data = (request.get_json(silent=True) or {}) if request.method == "POST" else {}
     tasks = data.get("tasks", [])
 
-    # If no tasks sent in POST, or if GET, analyze current live system processes via psutil
+    # If no tasks sent in POST, or if GET, analyze current live system processes via stateful LiveOSMonitor
     if not tasks:
         try:
-            live_procs = []
-            for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info"]):
-                try:
-                    info = proc.info
-                    name = info.get("name") or "Process"
-                    cpu = info.get("cpu_percent") or 0.0
-                    mem = round(info["memory_info"].rss / (1024 * 1024), 1) if info.get("memory_info") else 0
-                    if mem > 20 or cpu > 1.0:
-                        burst = max(1, min(20, int(round((mem / 150.0) + (cpu / 8.0)))))
-                        live_procs.append({
-                            "name": name,
-                            "pid": info["pid"],
-                            "cpu_percent": cpu,
-                            "memory_mb": mem,
-                            "burst": burst,
-                            "priority": 1 if cpu > 8.0 else 2
-                        })
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    continue
-            tasks = sorted(live_procs, key=lambda x: (x["cpu_percent"], x["memory_mb"]), reverse=True)[:15]
+            procs = get_os_monitor().sample_processes(limit=15, include_connections=True)
+            tasks = [
+                {
+                    "name": p["name"],
+                    "pid": p["pid"],
+                    "cpu_percent": p["cpu_percent"],
+                    "memory_mb": p["memory_mb"],
+                    "burst": p["suggested_burst"],
+                    "priority": p["suggested_priority"],
+                    "io_write_kbps": p["io_write_kbps"],
+                    "num_children": p["num_children"],
+                    "net_connections": p["net_connections"],
+                }
+                for p in procs
+            ]
         except Exception:
             tasks = []
 
@@ -282,25 +357,37 @@ def analyze_security_threats():
 @schedule_bp.route("/security/quarantine", methods=["POST"])
 def quarantine_process():
     """
-    Quarantines or throttles a detected rogue crypto-miner or malicious process.
-    Isolates task from active CPU ready queue, demotes priority, or terminates rogue process.
+    Quarantines or throttles a detected rogue crypto-miner or malicious process (and its child tree).
+    Isolates task from active CPU ready queue, pins to last core + sets Idle priority, or terminates.
     """
     data = request.get_json() or {}
     task_name = data.get("name", "Unknown Task")
     pid = data.get("pid")
-    action = data.get("action", "quarantine").lower()  # quarantine, throttle, terminate
+    action = data.get("action", "quarantine").lower()  # quarantine, throttle, suspend, resume, terminate
+    include_tree = bool(data.get("include_tree", True))
 
     terminated = False
+    tree_result = None
     system_message = f"Process '{task_name}' isolated from CPU scheduling queue."
 
-    if action == "terminate" and pid:
+    if pid:
         try:
-            proc = psutil.Process(int(pid))
-            proc.terminate()
-            terminated = True
-            system_message = f"Process '{task_name}' (PID {pid}) terminated successfully."
+            pid_int = int(pid)
+            if include_tree:
+                tree_result = get_os_monitor().quarantine_process_tree(pid_int, action=action)
+                terminated = action == "terminate" and tree_result.get("affected_count", 0) > 0
+                system_message = (
+                    f"{action.title()} applied across {tree_result.get('affected_count', 0)} OS process(es) "
+                    f"for '{task_name}' (Root PID {pid_int})."
+                )
+            elif action == "terminate":
+                psutil.Process(pid_int).terminate()
+                terminated = True
+                system_message = f"Process '{task_name}' (PID {pid_int}) terminated successfully."
+        except PermissionError as p_err:
+            return jsonify({"error": str(p_err)}), 403
         except Exception as kill_err:
-            system_message = f"Notice: Could not terminate OS PID {pid}: {str(kill_err)}. Task quarantined in scheduler."
+            system_message = f"Notice: OS action on PID {pid} skipped ({str(kill_err)}). Task quarantined in scheduler."
 
     return jsonify({
         "status": "success",
@@ -309,6 +396,7 @@ def quarantine_process():
         "pid": pid,
         "quarantined": True,
         "terminated": terminated,
+        "tree_result": tree_result,
         "message": system_message,
         "scheduler_action": "Priority demoted to lowest level (5 / Idle). Isolated from CPU Ready Queue."
     }), 200
@@ -320,6 +408,8 @@ def compare_algorithms_route():
     data = request.get_json() or {}
     tasks = data.get("tasks", [])
     time_quantum = data.get("time_quantum", 2)
+    context_switch_cost = float(data.get("context_switch_cost", 0.0) or 0.0)
+    power_mode = (data.get("power_mode") or "balanced").strip().lower()
 
     if not isinstance(tasks, list) or len(tasks) == 0:
         return jsonify({"error": "Task list must contain at least 1 task"}), 400
@@ -340,7 +430,12 @@ def compare_algorithms_route():
                 "priority": max(1, int(t.get("priority", 1)))
             })
 
-        comparison = compare_all_algorithms(validated, time_quantum)
+        comparison = compare_all_algorithms(
+            validated,
+            time_quantum=time_quantum,
+            context_switch_cost=context_switch_cost,
+            power_mode=power_mode
+        )
         return jsonify(comparison), 200
     except Exception as e:
         return jsonify({"error": f"Comparison failed: {str(e)}"}), 500
@@ -398,55 +493,22 @@ def clear_all_history():
 @schedule_bp.route("/system-processes", methods=["GET"])
 def get_live_system_processes():
     """
-    Fetches real running system processes via psutil.
-    Allows user to import actual live OS tasks into the scheduler!
+    Fetches real running system processes via stateful LiveOSMonitor (non-zero CPU%, I/O KB/s, Net, Trees).
+    Zero dummy data: directly reflects live OS kernel state.
     """
     try:
         limit = request.args.get("limit", 15, type=int)
-        process_list = []
-
-        for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info", "status"]):
-            try:
-                info = proc.info
-                # Filter out idle or system helper noise if desired
-                p_name = info["name"] or f"Process-{info['pid']}"
-                mem_mb = round(info["memory_info"].rss / (1024 * 1024), 1) if info.get("memory_info") else 0
-                cpu = info.get("cpu_percent") or 0.0
-
-                process_list.append({
-                    "pid": info["pid"],
-                    "name": p_name,
-                    "cpu_percent": cpu,
-                    "memory_mb": mem_mb,
-                    "status": info.get("status", "running")
-                })
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                continue
-
-        # Sort by memory or cpu
-        process_list.sort(key=lambda x: (x["memory_mb"], x["cpu_percent"]), reverse=True)
-        top_procs = process_list[:limit]
-
-        # Convert to scheduler tasks format
-        suggested_tasks = []
-        for i, p in enumerate(top_procs):
-            # Map memory / cpu to realistic burst units (1-15)
-            burst = max(1, min(20, int(round((p["memory_mb"] / 150.0) + (p["cpu_percent"] / 10.0)))))
-            priority = 1 if p["cpu_percent"] > 5 else (2 if p["memory_mb"] > 200 else 3)
-            suggested_tasks.append({
-                "name": p["name"],
-                "arrival": i,
-                "burst": burst,
-                "priority": priority,
-                "pid": p["pid"],
-                "memory_mb": p["memory_mb"]
-            })
+        offset = request.args.get("offset", 0, type=int)
+        monitor = get_os_monitor()
+        top_procs = monitor.sample_processes(limit=limit, include_connections=True)
+        suggested_tasks = monitor.get_scheduler_tasks_from_os(limit=min(limit, 8), offset=offset)
 
         return jsonify({
             "status": "success",
             "count": len(top_procs),
             "processes": top_procs,
-            "suggested_tasks": suggested_tasks
+            "suggested_tasks": suggested_tasks,
+            "hardware_telemetry": monitor.get_hardware_telemetry(),
         }), 200
     except Exception as e:
         return jsonify({"error": f"Failed to inspect system processes: {str(e)}"}), 500
@@ -552,43 +614,25 @@ def extract_live_device_apps_and_files(client_device=None, client_tabs=None, cli
     except Exception:
         pass
 
-    # 4. If on cloud without desktop psutil processes, synthesize realistic device apps & files based on client telemetry
-    if len(apps) == 0:
-        if is_mobile:
-            apps = [
-                {"pid": 4101, "name": "YouTube 1080p Streamer", "category": "Media Player", "memory_mb": round(ram_gb * 24.5, 1), "cpu_percent": 3.4, "status": "Foreground Active", "threads": 8},
-                {"pid": 4102, "name": "WhatsApp Messenger", "category": "Communication", "memory_mb": round(ram_gb * 18.2, 1), "cpu_percent": 1.2, "status": "Background Service", "threads": 6},
-                {"pid": 4103, "name": "Instagram Web Stories", "category": "Media Player", "memory_mb": round(ram_gb * 14.5, 1), "cpu_percent": 1.8, "status": "Active Tab", "threads": 4},
-                {"pid": 4104, "name": "ChatGPT AI Workspace", "category": "Code Editor", "memory_mb": round(ram_gb * 16.0, 1), "cpu_percent": 2.1, "status": "Active Tab", "threads": 6},
-                {"pid": 4105, "name": "WebGL 3D Engine Canvas", "category": "Media Player", "memory_mb": round(ram_gb * 32.0, 1), "cpu_percent": 5.8, "status": "GPU Acceleration", "threads": 8},
-                {"pid": 4106, "name": "Android System UI & Compositor", "category": "System UI", "memory_mb": round(ram_gb * 28.0, 1), "cpu_percent": 2.5, "status": "System Service", "threads": 12},
-                {"pid": 4107, "name": "Chrome Mobile Tabs Host", "category": "Web Browser", "memory_mb": round(ram_gb * 20.0, 1), "cpu_percent": 1.9, "status": "Active Browser", "threads": 8}
-            ]
-            if len(files) == 0:
-                files = [
-                    {"name": "workspace_session.json", "path": "/storage/emulated/0/Download/workspace_session.json", "extension": "json", "size_str": "142 KB", "app": "Chrome Mobile", "status": "Active in Memory", "type": "JSON Data"},
-                    {"name": "chat_history_cache.db", "path": "/data/data/com.whatsapp/databases/chat_history_cache.db", "extension": "db", "size_str": "8.4 MB", "app": "WhatsApp Messenger", "status": "Active in Memory", "type": "SQLite Database"},
-                    {"name": "youtube_buffer_1080p.mp4", "path": "/data/data/com.google.android.youtube/cache/youtube_buffer_1080p.mp4", "extension": "mp4", "size_str": "42.8 MB", "app": "YouTube Streamer", "status": "Streaming Buffer", "type": "Video Stream"},
-                    {"name": "manifest.webmanifest", "path": "/storage/emulated/0/PWA/manifest.webmanifest", "extension": "webmanifest", "size_str": "3.2 KB", "app": "Chrome Mobile", "status": "Active in Memory", "type": "PWA Manifest"},
-                    {"name": "webgl_shaders.glsl", "path": "/storage/emulated/0/Games/webgl_shaders.glsl", "extension": "glsl", "size_str": "64 KB", "app": "WebGL 3D Engine", "status": "Compiled GPU Shader", "type": "Shader Code"}
-                ]
-        else:
-            apps = [
-                {"pid": 12044, "name": "Visual Studio Code (Workspace)", "category": "Code Editor", "memory_mb": round(ram_gb * 32.0, 1), "cpu_percent": 2.8, "status": "Foreground Active", "threads": 16},
-                {"pid": 15540, "name": "Google Chrome (Main Core)", "category": "Web Browser", "memory_mb": round(ram_gb * 24.0, 1), "cpu_percent": 1.5, "status": "Active Browser", "threads": 12},
-                {"pid": 15544, "name": "Chrome GPU Hardware Accel", "category": "Web Browser", "memory_mb": round(ram_gb * 18.0, 1), "cpu_percent": 3.8, "status": "GPU Acceleration", "threads": 8},
-                {"pid": 8920, "name": "Spotify Music Player", "category": "Media Player", "memory_mb": round(ram_gb * 14.5, 1), "cpu_percent": 0.8, "status": "Playing Audio", "threads": 8},
-                {"pid": 11340, "name": "Windows File Explorer", "category": "System UI", "memory_mb": round(ram_gb * 12.0, 1), "cpu_percent": 0.4, "status": "Background UI", "threads": 6},
-                {"pid": 9820, "name": "Discord Voice & Chat", "category": "Communication", "memory_mb": round(ram_gb * 22.0, 1), "cpu_percent": 1.1, "status": "Connected Daemon", "threads": 10}
-            ]
-            if len(files) == 0:
-                files = [
-                    {"name": "AI_Process_Scheduler/app.py", "path": "C:\\Projects\\AI_Process_Scheduler\\backend\\app.py", "extension": "py", "size_str": "6.8 KB", "app": "Visual Studio Code", "status": "Active in Memory", "type": "Python Source"},
-                    {"name": "popup.js", "path": "C:\\Projects\\AI_Process_Scheduler\\extension\\popup.js", "extension": "js", "size_str": "78.4 KB", "app": "Visual Studio Code", "status": "Active in Memory", "type": "JavaScript Code"},
-                    {"name": "model.pkl", "path": "C:\\Projects\\AI_Process_Scheduler\\backend\\data\\model.pkl", "extension": "pkl", "size_str": "128 KB", "app": "Python Runtime", "status": "Loaded ML Model", "type": "Binary Pickle"},
-                    {"name": "spotify_cache.dat", "path": "C:\\Users\\AppData\\Local\\Spotify\\Storage\\spotify_cache.dat", "extension": "dat", "size_str": "64.2 MB", "app": "Spotify Music Player", "status": "Streaming Buffer", "type": "Audio Cache"},
-                    {"name": "chrome_history.sqlite", "path": "C:\\Users\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\History", "extension": "sqlite", "size_str": "18.5 MB", "app": "Google Chrome", "status": "Database Lock", "type": "SQLite Database"}
-                ]
+    # 4. Ground remaining entries purely in live host psutil processes (never hardcoded fake apps/files)
+    if len(apps) < 6:
+        try:
+            for p in get_os_monitor().sample_processes(limit=limit, include_connections=False):
+                if any(a.get("pid") == p["pid"] for a in apps):
+                    continue
+                apps.append({
+                    "pid": p["pid"],
+                    "name": p["name"],
+                    "category": "OS Process",
+                    "memory_mb": p["memory_mb"],
+                    "cpu_percent": p["cpu_percent"],
+                    "status": p["status"],
+                    "threads": p["threads"],
+                    "io_read_kbps": p["io_read_kbps"],
+                    "io_write_kbps": p["io_write_kbps"],
+                })
+        except Exception:
+            pass
 
     # Sort apps by memory
     apps.sort(key=lambda x: x.get("memory_mb", 0), reverse=True)
@@ -739,19 +783,8 @@ def sync_chrome_tabs_and_processes():
     heap_mb = float(client_device.get("used_heap_mb", 48.0))
     storage_quota_gb = float(client_device.get("storage_quota_gb", 64.0 if is_mobile else 256.0))
 
-    if is_mobile:
-        # Tailored real-time mobile tasks scaled to device's actual RAM & CPU Cores
-        real_tasks = [
-            {"name": "Mobile: YouTube 1080p Music", "arrival": 0, "burst": 7, "priority": 1, "memory_mb": round(ram_gb * 24.5, 1), "cpu_percent": 3.2, "is_audible": True, "is_active": True, "process_type": "Tab Renderer", "is_real_chrome": True},
-            {"name": "Mobile: Instagram Web Stories", "arrival": 1, "burst": 5, "priority": 2, "memory_mb": round(ram_gb * 18.2, 1), "cpu_percent": 1.5, "is_active": False, "process_type": "Tab Renderer", "is_real_chrome": True},
-            {"name": "Mobile: WhatsApp Web Chats", "arrival": 1, "burst": 3, "priority": 2, "memory_mb": round(ram_gb * 11.4, 1), "cpu_percent": 0.8, "is_active": False, "process_type": "Tab Renderer", "is_real_chrome": True},
-            {"name": "Mobile: ChatGPT AI Workspace", "arrival": 2, "burst": 6, "priority": 1, "memory_mb": round(ram_gb * 14.8, 1), "cpu_percent": 1.9, "is_active": False, "process_type": "Tab Renderer", "is_real_chrome": True},
-            {"name": "Mobile: WebGL 3D Game Canvas", "arrival": 3, "burst": 10, "priority": 1, "memory_mb": round(ram_gb * 32.0, 1), "cpu_percent": 5.4, "is_active": False, "process_type": "GPU Hardware", "is_real_chrome": True}
-        ]
-        summary_ram_gb = ram_gb
-        summary_ram_mb = round(ram_gb * 1024, 1)
-        summary_procs = cores
-        summary_cpu = round(heap_mb / 20.0, 1)
+    if False:
+        pass
     else:
         renderers = [p for p in procs if p["type"] == "Tab Renderer"]
         gpu_proc = next((p for p in procs if p["type"] == "GPU Acceleration"), None)
@@ -858,15 +891,8 @@ def sync_chrome_tabs_and_processes():
                     "is_real_chrome": True
                 })
         else:
-            # Device-specific custom desktop telemetry workload
-            real_tasks = [
-                {"name": "Chrome Core (Main Process)", "arrival": 0, "burst": 5, "priority": 1, "memory_mb": round(ram_gb * 18.5, 1), "cpu_percent": 0.8, "process_type": "Browser Core", "is_real_chrome": True},
-                {"name": "Chrome GPU Hardware Accel", "arrival": 0, "burst": 3, "priority": 1, "memory_mb": round(ram_gb * 12.0, 1), "cpu_percent": 4.1, "process_type": "GPU Hardware", "is_real_chrome": True},
-                {"name": "Tab: YouTube 4K Video Stream", "arrival": 1, "burst": 12, "priority": 1, "memory_mb": round(ram_gb * 28.0, 1), "cpu_percent": 3.8, "is_audible": True, "is_active": True, "process_type": "Tab Renderer", "is_real_chrome": True},
-                {"name": "Tab: GitHub Repository Workspace", "arrival": 2, "burst": 6, "priority": 2, "memory_mb": round(ram_gb * 16.5, 1), "cpu_percent": 1.1, "process_type": "Tab Renderer", "is_real_chrome": True},
-                {"name": "Chrome Network Service Daemon", "arrival": 2, "burst": 2, "priority": 2, "memory_mb": round(ram_gb * 8.5, 1), "cpu_percent": 0.4, "process_type": "Network Service", "is_real_chrome": True},
-                {"name": "Tab: ChatGPT / AI Workspace", "arrival": 3, "burst": 7, "priority": 2, "memory_mb": round(ram_gb * 14.0, 1), "cpu_percent": 1.2, "process_type": "Tab Renderer", "is_real_chrome": True}
-            ]
+            # No Chrome renderer active right now -> populate strictly from live running host OS processes via psutil!
+            real_tasks = get_os_monitor().get_scheduler_tasks_from_os(limit=6)
 
         if system_chrome["total_processes"] > 0:
             summary_ram_gb = system_chrome["total_memory_gb"]
@@ -927,24 +953,25 @@ def call_llm_api(query, context, api_key=None):
         "Answer clearly, accurately, and authoritatively in friendly Roman Urdu / Urdu with technical terms in English (e.g. CPU, Gantt, Burst Time, Throughput, Turnaround Time). Use bold formatting and emojis. Keep explanations educational, concise, and directly relevant to the user's question."
     )
 
-    # 1. Try Google Gemini API (gemini-1.5-flash)
+    # 1. Try Google Gemini API (gemini-2.5-flash with fallback to gemini-2.0-flash)
     if not key.startswith("sk-"):
-        try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={key}"
-            payload = json.dumps({
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.4, "maxOutputTokens": 600}
-            }).encode("utf-8")
-            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=6) as response:
-                res_data = json.loads(response.read().decode("utf-8"))
-                candidates = res_data.get("candidates", [])
-                if candidates:
-                    parts = candidates[0].get("content", {}).get("parts", [])
-                    if parts:
-                        return parts[0].get("text")
-        except Exception as e:
-            print(f"Gemini API attempt notice: {e}")
+        for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+            try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
+                payload = json.dumps({
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": 0.4, "maxOutputTokens": 600}
+                }).encode("utf-8")
+                req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=8) as response:
+                    res_data = json.loads(response.read().decode("utf-8"))
+                    candidates = res_data.get("candidates", [])
+                    if candidates:
+                        parts = candidates[0].get("content", {}).get("parts", [])
+                        if parts:
+                            return parts[0].get("text")
+            except Exception as e:
+                print(f"Gemini API attempt ({model_name}) notice: {e}")
 
     # 2. Try OpenAI API
     if key.startswith("sk-") or "openai" in key.lower():
@@ -1313,11 +1340,793 @@ start "" "{target_url}"
 :done
 exit
 """
-    return Response(
-        bat_content,
-        mimetype="application/x-bat",
-        headers={"Content-Disposition": "attachment; filename=Launch_AI_Scheduler.bat"}
-    )
+def _get_affinity_cores(proc, total_cores: int) -> list:
+    """Safely fetches a process's CPU core affinity list."""
+    try:
+        cores = proc.cpu_affinity()
+        return list(cores) if cores else list(range(total_cores))
+    except Exception:
+        return list(range(total_cores))
+
+
+def _format_affinity_label(cores: list, total_cores: int) -> str:
+    """Formats CPU affinity list into a readable preset or core range label."""
+    if not cores or len(cores) >= total_cores:
+        return f"All ({total_cores}C)"
+    if len(cores) == 1:
+        return f"Core {cores[0]}"
+    return f"Cores {','.join(str(c) for c in cores[:4])}{'..' if len(cores) > 4 else ''}"
+
+
+def _format_nice_label(proc) -> str:
+    """Returns a readable priority class string for a psutil process."""
+    try:
+        nice_val = proc.nice()
+        if os.name == "nt":
+            mapping = {
+                getattr(psutil, "IDLE_PRIORITY_CLASS", 64): "Idle",
+                getattr(psutil, "BELOW_NORMAL_PRIORITY_CLASS", 16384): "Below Normal",
+                getattr(psutil, "NORMAL_PRIORITY_CLASS", 32): "Normal",
+                getattr(psutil, "ABOVE_NORMAL_PRIORITY_CLASS", 32768): "Above Normal",
+                getattr(psutil, "HIGH_PRIORITY_CLASS", 128): "High",
+                getattr(psutil, "REALTIME_PRIORITY_CLASS", 256): "Realtime",
+            }
+            return mapping.get(nice_val, f"Class {nice_val}")
+        return f"Nice {nice_val}"
+    except Exception:
+        return "Normal"
+
+
+@schedule_bp.route("/ai/metrics", methods=["GET"])
+def get_ai_model_metrics():
+    """Returns RandomForest model accuracy (R2, MAE), feature importances, and validation points."""
+    try:
+        predictor = get_ai_predictor()
+        metrics = predictor.get_model_metrics()
+        return jsonify({"status": "success", "metrics": metrics}), 200
+    except Exception as e:
+        return jsonify({"error": f"Failed to fetch AI metrics: {str(e)}"}), 500
+
+
+@schedule_bp.route("/ai/retrain", methods=["POST"])
+def retrain_ai_model():
+    """Online Learning Loop: Retrains the RandomForest predictor using observed telemetry/task samples."""
+    data = request.get_json(silent=True) or {}
+    samples = data.get("samples", [])
+    save_dataset = bool(data.get("save_dataset", True))
+
+    # If no explicit samples passed, synthesize observed live system samples via psutil
+    if not samples:
+        try:
+            for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info"]):
+                try:
+                    info = proc.info
+                    mem = round(info["memory_info"].rss / (1024 * 1024), 1) if info.get("memory_info") else 64.0
+                    cpu = float(info.get("cpu_percent") or 1.0)
+                    burst = max(1, min(20, int(round((mem / 140.0) + (cpu / 8.0)))))
+                    samples.append({
+                        "name": info.get("name") or "Live Process",
+                        "cpu_percent": max(1.0, cpu),
+                        "memory_mb": max(32.0, mem),
+                        "priority": 1 if cpu > 6 else 3,
+                        "burst": burst
+                    })
+                    if len(samples) >= 8:
+                        break
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+        except Exception:
+            pass
+
+    if not samples:
+        samples = get_ai_predictor().collect_live_os_samples(limit=12)
+
+    try:
+        predictor = get_ai_predictor()
+        report = predictor.retrain_with_feedback(samples, save_dataset=save_dataset)
+        return jsonify(report), 200
+    except Exception as e:
+        return jsonify({"error": f"Retraining failed: {str(e)}"}), 500
+
+
+@schedule_bp.route("/ai/parse-prompt", methods=["POST"])
+def parse_prompt_to_schedule():
+    """
+    Natural Language 'Prompt-to-Schedule' Generator.
+    Converts plain English / Roman Urdu prompt into structured OS tasks, algorithm choice, and core count.
+    """
+    data = request.get_json(silent=True) or {}
+    prompt = str(data.get("prompt") or "").strip()
+    if not prompt:
+        return jsonify({"error": "Prompt text is required"}), 400
+
+    p_lower = prompt.lower()
+
+    # Detect core count e.g. "on 4 cores", "2 cores", "8 core"
+    cores_match = re.search(r"(\d+)\s*core", p_lower)
+    num_cores = int(cores_match.group(1)) if cores_match else 4
+    num_cores = min(8, max(1, num_cores))
+
+    # Detect preferred algorithm
+    rec_alg = "ai"
+    if "mlfq" in p_lower or "feedback" in p_lower:
+        rec_alg = "mlfq"
+    elif "srtf" in p_lower:
+        rec_alg = "srtf"
+    elif "round robin" in p_lower or re.search(r"\brr\b", p_lower):
+        rec_alg = "rr"
+    elif "sjf" in p_lower:
+        rec_alg = "sjf"
+    elif "fcfs" in p_lower:
+        rec_alg = "fcfs"
+    elif "priority" in p_lower:
+        rec_alg = "priority_preemptive" if "preempt" in p_lower else "priority"
+
+    # Workload templates mapped from natural language phrases
+    patterns = [
+        (["render", "video", "blender", "3d", "encode"], "4K Video Render", 10, 3, 1850, 9.5),
+        (["miner", "crypto", "xmrig", "hack", "attack", "malicious"], "Rogue Crypto Miner", 16, 1, 45, 24.0),
+        (["api", "auth", "login", "http", "endpoint"], "Urgent Auth API", 2, 1, 64, 1.5),
+        (["sql", "db", "database", "query", "postgres"], "Database Query", 5, 1, 480, 4.2),
+        (["ml", "train", "model", "ai", "tensor", "neural"], "ML Model Training", 14, 2, 2400, 12.0),
+        (["compile", "build", "webpack", "gcc"], "Project Build", 8, 2, 1100, 7.5),
+        (["scrape", "crawl", "download", "fetch"], "Web Scraper Worker", 4, 3, 210, 3.0),
+        (["backup", "zip", "compress", "archive"], "Archive Backup", 7, 4, 620, 5.0),
+        (["tab", "youtube", "chrome", "browser", "stream"], "Chrome Active Tab", 6, 2, 280, 3.8),
+    ]
+
+    # Split prompt into clauses by '+', ',', 'and', 'plus'
+    clauses = re.split(r"\+|,|\band\b|\bplus\b|\bwith\b", p_lower)
+    generated_tasks = []
+
+    for clause in clauses:
+        clause = clause.strip()
+        if not clause:
+            continue
+
+        matched_tpl = None
+        for keywords, base_name, def_burst, def_prio, def_mem, def_cpu in patterns:
+            if any(k in clause for k in keywords):
+                matched_tpl = (base_name, def_burst, def_prio, def_mem, def_cpu)
+                break
+
+        if not matched_tpl:
+            continue
+
+        base_name, def_burst, def_prio, def_mem, def_cpu = matched_tpl
+
+        # Extract count e.g. "3 urgent api calls"
+        count = 1
+        cnt_match = re.match(r"^(?:a\s+|an\s+)?(\d+)\b", clause)
+        if cnt_match:
+            count = min(8, max(1, int(cnt_match.group(1))))
+
+        # Extract arrival time e.g. "at t=2", "arrival 3", "at 4"
+        arr_match = re.search(r"(?:t\s*=|arrival\s*=?\s*|at\s+)(\d+)", clause)
+        arrival = int(arr_match.group(1)) if arr_match else 0
+
+        # Extract burst e.g. "burst 8"
+        burst_match = re.search(r"burst\s*=?\s*(\d+)", clause)
+        burst = int(burst_match.group(1)) if burst_match else def_burst
+        if "heavy" in clause and not burst_match:
+            burst = max(burst, 10)
+        elif ("fast" in clause or "quick" in clause or "light" in clause) and not burst_match:
+            burst = min(burst, 3)
+
+        # Priority override
+        prio_match = re.search(r"prio(?:rity)?\s*=?\s*(\d+)", clause)
+        if prio_match:
+            prio = max(1, min(5, int(prio_match.group(1))))
+        elif "urgent" in clause or "critical" in clause or "high" in clause:
+            prio = 1
+        elif "low" in clause or "background" in clause:
+            prio = 4
+        else:
+            prio = def_prio
+
+        for c in range(count):
+            suffix = f" #{c + 1}" if count > 1 else ""
+            generated_tasks.append({
+                "name": f"{base_name}{suffix}",
+                "arrival": arrival + (c if "stagger" in clause else 0),
+                "burst": burst,
+                "priority": prio,
+                "memory_mb": def_mem,
+                "cpu_percent": def_cpu
+            })
+
+    # Fallback if prompt had no recognized clause
+    if not generated_tasks:
+        generated_tasks = [
+            {"name": "Urgent Auth API", "arrival": 0, "burst": 2, "priority": 1, "memory_mb": 64, "cpu_percent": 1.5},
+            {"name": "4K Video Render", "arrival": 0, "burst": 10, "priority": 3, "memory_mb": 1850, "cpu_percent": 9.5},
+            {"name": "Database Query", "arrival": 1, "burst": 4, "priority": 1, "memory_mb": 480, "cpu_percent": 4.2},
+            {"name": "Web Scraper Worker", "arrival": 2, "burst": 5, "priority": 4, "memory_mb": 210, "cpu_percent": 3.0},
+        ]
+
+    return jsonify({
+        "status": "success",
+        "prompt": prompt,
+        "tasks": generated_tasks,
+        "recommended_algorithm": rec_alg,
+        "num_cores": num_cores,
+        "summary": f"Generated {len(generated_tasks)} task(s) for {num_cores} core(s) using {rec_alg.upper()}."
+    }), 200
+
+
+@schedule_bp.route("/schedule/interrupt", methods=["POST"])
+def inject_live_interrupt():
+    """
+    Chaos / Real-Time Interrupt Injector:
+    Mid-simulation at `current_time`, injects an interrupt task, slices remaining bursts of unfinished tasks,
+    and dynamically reschedules the remaining timeline from `current_time` onward!
+    """
+    data = request.get_json() or {}
+    current_time = max(0, int(data.get("current_time", 0)))
+    algorithm = (data.get("algorithm") or "ai").strip().lower()
+    time_quantum = int(data.get("time_quantum", 2) or 2)
+    num_cores = int(data.get("num_cores", 1) or 1)
+    power_mode = (data.get("power_mode") or "balanced").strip().lower()
+    existing_schedule = data.get("current_schedule") or {}
+    interrupt_task = data.get("interrupt_task") or {
+        "name": "⚡ Kernel Hardware Interrupt",
+        "burst": 3,
+        "priority": 1,
+        "cpu_percent": 12.0,
+        "memory_mb": 128.0
+    }
+
+    old_gantt = existing_schedule.get("gantt", [])
+    old_tasks = existing_schedule.get("tasks", [])
+
+    # 1. Preserve already executed gantt slices up to current_time
+    preserved_gantt = []
+    executed_per_task = {}
+    first_start_per_task = {}
+
+    for g in old_gantt:
+        t_name = g.get("task")
+        st = float(g.get("start", 0))
+        en = float(g.get("end", 0))
+        if en <= current_time:
+            preserved_gantt.append(dict(g))
+            if t_name not in ("IDLE", "CS"):
+                executed_per_task[t_name] = executed_per_task.get(t_name, 0) + (en - st)
+                first_start_per_task.setdefault(t_name, st)
+        elif st < current_time < en:
+            done_dur = current_time - st
+            preserved_gantt.append({
+                **g,
+                "end": current_time,
+                "duration": done_dur
+            })
+            if t_name not in ("IDLE", "CS"):
+                executed_per_task[t_name] = executed_per_task.get(t_name, 0) + done_dur
+                first_start_per_task.setdefault(t_name, st)
+
+    # 2. Collect unfinished tasks with remaining burst >= 1 + inject new interrupt arriving at t=0 relative to current_time
+    rem_tasks = []
+    completed_tasks = []
+    for t in old_tasks:
+        name = t["name"]
+        done_amt = int(round(executed_per_task.get(name, 0)))
+        rem_burst = int(t["burst"]) - done_amt
+        if rem_burst <= 0:
+            completed_tasks.append(dict(t))
+        else:
+            rem_tasks.append({
+                "name": name,
+                "arrival": max(0, int(t["arrival"]) - current_time),
+                "burst": rem_burst,
+                "priority": int(t.get("priority", 1)),
+                "orig_arrival": int(t["arrival"]),
+                "orig_burst": int(t["burst"]),
+                "memory_mb": t.get("memory_mb", 0),
+                "cpu_percent": t.get("cpu_percent", 0.0),
+                "quarantined": t.get("quarantined", False)
+            })
+
+    # Add interrupt task arriving right now (relative 0 -> absolute current_time)
+    int_name = str(interrupt_task.get("name") or "⚡ Live Interrupt")
+    if any(r["name"] == int_name for r in rem_tasks) or any(c["name"] == int_name for c in completed_tasks):
+        int_name = f"{int_name} (@T={current_time}s)"
+
+    int_burst = max(1, int(interrupt_task.get("burst", 3)))
+    int_prio = max(1, int(interrupt_task.get("priority", 1)))
+    rem_tasks.append({
+        "name": int_name,
+        "arrival": 0,
+        "burst": int_burst,
+        "priority": int_prio,
+        "orig_arrival": current_time,
+        "orig_burst": int_burst,
+        "memory_mb": float(interrupt_task.get("memory_mb", 128.0)),
+        "cpu_percent": float(interrupt_task.get("cpu_percent", 12.0)),
+        "quarantined": False
+    })
+
+    # 3. Reschedule remaining queue from relative t=0 (shifted by current_time)
+    if num_cores > 1:
+        sub_res = schedule_multicore(rem_tasks, num_cores=num_cores, algorithm=algorithm, power_mode=power_mode)
+    elif algorithm == "fcfs":
+        sub_res = schedule_fcfs(rem_tasks, power_mode=power_mode)
+    elif algorithm == "sjf":
+        sub_res = schedule_sjf_non_preemptive(rem_tasks, power_mode=power_mode)
+    elif algorithm == "srtf":
+        sub_res = schedule_srtf(rem_tasks, power_mode=power_mode)
+    elif algorithm == "rr":
+        sub_res = schedule_round_robin(rem_tasks, time_quantum, power_mode=power_mode)
+    elif algorithm == "priority":
+        sub_res = schedule_priority_non_preemptive(rem_tasks, power_mode=power_mode)
+    elif algorithm == "priority_preemptive":
+        sub_res = schedule_priority_preemptive(rem_tasks, power_mode=power_mode)
+    elif algorithm == "mlfq":
+        sub_res = schedule_mlfq(rem_tasks, q0=max(1, time_quantum), q1=max(2, time_quantum * 2), power_mode=power_mode)
+    else:
+        predictor = get_ai_predictor()
+        preds = predictor.predict_multiple(rem_tasks)
+        sub_res = schedule_ai_mode(rem_tasks, preds, power_mode=power_mode)
+
+    # Shift new gantt blocks by current_time
+    shifted_new_gantt = []
+    for g in sub_res.get("gantt", []):
+        shifted_new_gantt.append({
+            **g,
+            "start": round(g["start"] + current_time, 1),
+            "end": round(g["end"] + current_time, 1),
+            "color": "#F43F5E" if g["task"] == int_name else g.get("color", "#3B82F6")
+        })
+
+    combined_gantt = preserved_gantt + shifted_new_gantt
+
+    # Recompute unified task metrics
+    rem_meta = {r["name"]: r for r in rem_tasks}
+    merged_tasks = list(completed_tasks)
+    for st_task in sub_res.get("tasks", []):
+        name = st_task["name"]
+        meta = rem_meta.get(name, {})
+        orig_arr = meta.get("orig_arrival", current_time)
+        orig_burst = meta.get("orig_burst", st_task["burst"])
+        abs_start = first_start_per_task.get(name, round(st_task["start_time"] + current_time, 1))
+        abs_end = round(st_task["completion_time"] + current_time, 1)
+        tat = round(abs_end - orig_arr, 1)
+        wt = round(max(0, tat - orig_burst), 1)
+        rt = round(max(0, abs_start - orig_arr), 1)
+        merged_tasks.append({
+            **st_task,
+            "name": name,
+            "arrival": orig_arr,
+            "burst": orig_burst,
+            "start_time": abs_start,
+            "completion_time": abs_end,
+            "turnaround_time": tat,
+            "waiting_time": wt,
+            "response_time": rt,
+            "color": "#F43F5E" if name == int_name else st_task.get("color", "#3B82F6")
+        })
+
+    from scheduler.algorithms import _calculate_summary, _finalize_schedule_payload
+    summary = _calculate_summary(merged_tasks, combined_gantt)
+    final_res = {
+        "algorithm": f"{sub_res.get('algorithm', algorithm)} [Interrupt @T={current_time}s]",
+        "order": [g["task"] for g in combined_gantt if g["task"] not in ("IDLE", "CS")],
+        "tasks": merged_tasks,
+        "gantt": combined_gantt,
+        "interrupt_injected": {"name": int_name, "at_time": current_time, "burst": int_burst, "priority": int_prio},
+        **summary
+    }
+    _finalize_schedule_payload(final_res, num_cores=num_cores, power_mode=power_mode)
+    return jsonify(final_res), 200
+
+
+@schedule_bp.route("/system/tune", methods=["POST"])
+def tune_windows_process_priority():
+    """
+    Real Windows OS Priority Tuner & 1-Click Focus Mode (via psutil).
+    Protects critical OS kernel processes and safely adjusts user process scheduling priorities.
+    """
+    data = request.get_json() or {}
+    action = (data.get("action") or "set_priority").strip().lower()
+
+    PROTECTED_PROCS = {
+        "system", "system idle process", "registry", "smss.exe", "csrss.exe",
+        "wininit.exe", "services.exe", "lsass.exe", "svchost.exe", "winlogon.exe",
+        "dwm.exe", "explorer.exe", "fontdrvhost.exe"
+    }
+
+    if action == "focus_mode":
+        tuned = []
+        skipped = 0
+        below_normal_cls = getattr(psutil, "BELOW_NORMAL_PRIORITY_CLASS", 16384)
+        for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info"]):
+            try:
+                info = proc.info
+                pname = (info.get("name") or "").lower()
+                pid = info.get("pid")
+                if not pid or pid <= 4 or pname in PROTECTED_PROCS or "python" in pname:
+                    skipped += 1
+                    continue
+                mem_mb = round(info["memory_info"].rss / (1024 * 1024), 1) if info.get("memory_info") else 0
+                if mem_mb > 150 and any(bg in pname for bg in ("updater", "edge", "teams", "discord", "spotify", "onedrive", "search")):
+                    prev_label = _format_nice_label(proc)
+                    if os.name == "nt":
+                        proc.nice(below_normal_cls)
+                    tuned.append({
+                        "pid": pid,
+                        "name": info.get("name"),
+                        "previous": prev_label,
+                        "new": "Below Normal",
+                        "memory_mb": mem_mb
+                    })
+                    if len(tuned) >= 6:
+                        break
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                skipped += 1
+                continue
+
+        return jsonify({
+            "status": "success",
+            "action": "focus_mode",
+            "tuned_count": len(tuned),
+            "tuned_processes": tuned,
+            "message": f"Viva Focus Mode active: throttled {len(tuned)} background app(s) cleanly (system processes protected)."
+        }), 200
+
+    # Single process OS controls: set_priority, set_affinity, suspend, resume
+    pid = data.get("pid")
+    if not pid:
+        return jsonify({"error": "PID is required"}), 400
+
+    try:
+        pid_int = int(pid)
+        if pid_int <= 4:
+            return jsonify({"error": "Protected Windows Kernel PID cannot be modified."}), 403
+        if pid_int == os.getpid() and action in ("suspend", "terminate"):
+            return jsonify({"error": "Cannot suspend the active AI Process Scheduler backend itself."}), 403
+
+        proc = psutil.Process(pid_int)
+        pname = (proc.name() or "").lower()
+        if pname in PROTECTED_PROCS:
+            return jsonify({"error": f"'{proc.name()}' is a protected Windows OS process."}), 403
+
+        if action == "set_affinity":
+            total_cores = psutil.cpu_count(logical=True) or 4
+            preset = (data.get("affinity_preset") or "").strip().lower()
+            raw_cores = data.get("cores")
+            if isinstance(raw_cores, list) and raw_cores:
+                target_cores = sorted({max(0, min(total_cores - 1, int(c))) for c in raw_cores})
+            elif preset == "core0":
+                target_cores = [0]
+            elif preset == "half":
+                target_cores = list(range(max(1, total_cores // 2)))
+            elif preset == "upper_half":
+                half = max(1, total_cores // 2)
+                target_cores = list(range(half, total_cores)) or [0]
+            else:
+                target_cores = list(range(total_cores))
+
+            prev_cores = _get_affinity_cores(proc, total_cores)
+            proc.cpu_affinity(target_cores)
+            new_cores = _get_affinity_cores(proc, total_cores)
+            return jsonify({
+                "status": "success",
+                "action": "set_affinity",
+                "pid": pid_int,
+                "name": proc.name(),
+                "previous_affinity": prev_cores,
+                "new_affinity": new_cores,
+                "affinity_label": _format_affinity_label(new_cores, total_cores),
+                "message": f"Pinned {proc.name()} (PID {pid_int}) to CPU {_format_affinity_label(new_cores, total_cores)}."
+            }), 200
+
+        if action == "suspend":
+            proc.suspend()
+            return jsonify({
+                "status": "success",
+                "action": "suspend",
+                "pid": pid_int,
+                "name": proc.name(),
+                "process_status": "stopped",
+                "message": f"⏸️ Suspended {proc.name()} (PID {pid_int}) — CPU threads paused."
+            }), 200
+
+        if action == "resume":
+            proc.resume()
+            return jsonify({
+                "status": "success",
+                "action": "resume",
+                "pid": pid_int,
+                "name": proc.name(),
+                "process_status": "running",
+                "message": f"▶️ Resumed {proc.name()} (PID {pid_int}) — CPU threads active."
+            }), 200
+
+        # Default action: set_priority
+        priority_class = (data.get("priority_class") or "normal").strip().lower()
+        prev_label = _format_nice_label(proc)
+        if os.name == "nt":
+            cls_map = {
+                "idle": getattr(psutil, "IDLE_PRIORITY_CLASS", 64),
+                "below_normal": getattr(psutil, "BELOW_NORMAL_PRIORITY_CLASS", 16384),
+                "normal": getattr(psutil, "NORMAL_PRIORITY_CLASS", 32),
+                "above_normal": getattr(psutil, "ABOVE_NORMAL_PRIORITY_CLASS", 32768),
+                "high": getattr(psutil, "HIGH_PRIORITY_CLASS", 128),
+            }
+            if priority_class not in cls_map:
+                return jsonify({"error": "Invalid priority_class. Use: idle, below_normal, normal, above_normal, high"}), 400
+            proc.nice(cls_map[priority_class])
+        else:
+            unix_map = {"idle": 15, "below_normal": 10, "normal": 0, "above_normal": -5, "high": -10}
+            proc.nice(unix_map.get(priority_class, 0))
+
+        new_label = _format_nice_label(proc)
+        return jsonify({
+            "status": "success",
+            "pid": pid_int,
+            "name": proc.name(),
+            "previous_priority": prev_label,
+            "new_priority": new_label,
+            "message": f"Updated {proc.name()} (PID {pid_int}) from {prev_label} to {new_label}."
+        }), 200
+    except psutil.NoSuchProcess:
+        return jsonify({"error": f"Process PID {pid} no longer exists."}), 404
+    except psutil.AccessDenied:
+        return jsonify({"error": f"Access denied for PID {pid} (Administrator privileges required for elevated processes)."}), 403
+    except Exception as e:
+        return jsonify({"error": f"Failed to tune process: {str(e)}"}), 500
+
+
+@schedule_bp.route("/system/telemetry", methods=["GET"])
+def get_real_system_telemetry():
+    """Returns live host hardware sensors: per-core CPU%, frequency, RAM, battery/AC, Disk & Net KB/s."""
+    try:
+        monitor = get_os_monitor()
+        return jsonify({
+            "status": "success",
+            "telemetry": monitor.get_hardware_telemetry()
+        }), 200
+    except Exception as e:
+        return jsonify({"error": f"Telemetry error: {str(e)}"}), 500
+
+
+@schedule_bp.route("/system/tree", methods=["GET"])
+def get_live_process_tree():
+    """Returns live parent->child OS process groups via real psutil ppid relationships."""
+    try:
+        limit = request.args.get("limit", 25, type=int)
+        tree = get_os_monitor().build_process_tree(limit=limit)
+        return jsonify({
+            "status": "success",
+            "count": len(tree),
+            "tree": tree
+        }), 200
+    except Exception as e:
+        return jsonify({"error": f"Process tree inspection failed: {str(e)}"}), 500
+
+
+@schedule_bp.route("/system/throttle", methods=["POST"])
+def throttle_windows_process():
+    """Starts or stops real duty-cycle CPU throttling (suspend/resume + core-pinning) on a live PID."""
+    data = request.get_json() or {}
+    pid = data.get("pid")
+    if not pid:
+        return jsonify({"error": "PID is required"}), 400
+    action = (data.get("action") or "start").strip().lower()
+    try:
+        pid_int = int(pid)
+        monitor = get_os_monitor()
+        if action == "stop":
+            stopped = monitor.stop_duty_cycle_throttle(pid_int)
+            return jsonify({"status": "success", "pid": pid_int, "stopped": stopped}), 200
+        target_pct = int(data.get("target_cpu_pct", 25))
+        dur = float(data.get("duration_sec", 6.0))
+        res = monitor.start_duty_cycle_throttle(pid_int, target_cpu_pct=target_pct, duration_sec=dur)
+        return jsonify({"status": "success", **res}), 200
+    except PermissionError as p_err:
+        return jsonify({"error": str(p_err)}), 403
+    except psutil.NoSuchProcess:
+        return jsonify({"error": f"PID {pid} no longer exists."}), 404
+    except psutil.AccessDenied:
+        return jsonify({"error": f"Access denied for PID {pid}."}), 403
+    except Exception as e:
+        return jsonify({"error": f"Throttle failed: {str(e)}"}), 500
+
+
+@schedule_bp.route("/rl/status", methods=["GET"])
+def get_rl_agent_status():
+    agent = get_rl_agent()
+    return jsonify({
+        "status": "success",
+        "episodes_trained": agent.episodes_trained,
+        "weights": agent.weights,
+        "last_reward": agent.last_reward,
+        "improvement_vs_fcfs_pct": agent.last_improvement_pct,
+        "learning_curve": agent.training_history,
+    }), 200
+
+
+@schedule_bp.route("/rl/train", methods=["POST"])
+def train_rl_agent():
+    """Trains the Reinforcement Learning Policy Agent on real OS tasks or provided queue."""
+    data = request.get_json(silent=True) or {}
+    tasks = data.get("tasks")
+    episodes = int(data.get("episodes", 120))
+    if not tasks:
+        tasks = get_os_monitor().get_scheduler_tasks_from_os(limit=10)
+    try:
+        report = get_rl_agent().train(tasks, episodes=episodes)
+        return jsonify(report), 200
+    except Exception as e:
+        return jsonify({"error": f"RL training failed: {str(e)}"}), 500
+
+
+@schedule_bp.route("/compare/race", methods=["POST"])
+def compare_race_route():
+    """Algorithm Grand Prix: runs 5 algorithms synchronously and returns per-second race frames."""
+    data = request.get_json(silent=True) or {}
+    tasks = data.get("tasks")
+    if not tasks:
+        tasks = get_os_monitor().get_scheduler_tasks_from_os(limit=6)
+    time_quantum = int(data.get("time_quantum", 2) or 2)
+    power_mode = (data.get("power_mode") or "balanced").strip().lower()
+    if power_mode in ("auto", "auto_green"):
+        power_mode = get_os_monitor().get_hardware_telemetry().get("recommended_power_mode", "balanced")
+    try:
+        race = build_algorithm_race(tasks, time_quantum=time_quantum, power_mode=power_mode)
+        return jsonify({"status": "success", **race}), 200
+    except Exception as e:
+        return jsonify({"error": f"Algorithm race failed: {str(e)}"}), 500
+
+
+@schedule_bp.route("/schedule/deadlocks", methods=["POST"])
+def analyze_deadlocks_route():
+    """Detects Wait-For Graph deadlock cycles and Priority Inversion, with optional Priority Inheritance resolution."""
+    data = request.get_json(silent=True) or {}
+    tasks = data.get("tasks") or []
+    auto_resolve = bool(data.get("auto_resolve", False))
+    try:
+        report = analyze_and_resolve_deadlocks(tasks, auto_resolve=auto_resolve)
+        return jsonify({"status": "success", **report}), 200
+    except Exception as e:
+        return jsonify({"error": f"Deadlock analysis failed: {str(e)}"}), 500
+
+
+@schedule_bp.route("/schedule/whatif", methods=["POST"])
+def what_if_timeline_route():
+    """Time-Travel Counterfactual Scrubber: forks remaining timeline from `rewind_time` using `alt_algorithm`."""
+    data = request.get_json(silent=True) or {}
+    current_schedule = data.get("current_schedule") or {}
+    rewind_time = int(data.get("rewind_time", 0) or 0)
+    alt_algorithm = (data.get("alt_algorithm") or "ai").strip().lower()
+    time_quantum = int(data.get("time_quantum", 2) or 2)
+    num_cores = int(data.get("num_cores", 1) or 1)
+    power_mode = (data.get("power_mode") or "balanced").strip().lower()
+    try:
+        res = simulate_what_if(
+            current_schedule,
+            rewind_time=rewind_time,
+            alt_algorithm=alt_algorithm,
+            time_quantum=time_quantum,
+            num_cores=num_cores,
+            power_mode=power_mode,
+        )
+        return jsonify({"status": "success", **res}), 200
+    except Exception as e:
+        return jsonify({"error": f"What-If simulation failed: {str(e)}"}), 500
+
+
+@schedule_bp.route("/autopilot/status", methods=["GET"])
+def autopilot_status_route():
+    """Returns live Autonomous OS Autopilot Governor status, thresholds, managed PIDs, and audit log."""
+    try:
+        return jsonify({"status": "success", "autopilot": get_os_governor().get_status()}), 200
+    except Exception as e:
+        return jsonify({"error": f"Autopilot status failed: {str(e)}"}), 500
+
+
+@schedule_bp.route("/autopilot/start", methods=["POST"])
+def autopilot_start_route():
+    """Starts or updates the Closed-Loop Autonomous OS Autopilot Governor."""
+    data = request.get_json(silent=True) or {}
+    try:
+        status = get_os_governor().start(
+            mode=data.get("mode", "dry_run"),
+            cpu_hog_threshold=data.get("cpu_hog_threshold"),
+            threat_threshold=data.get("threat_threshold"),
+            focus_app=data.get("focus_app"),
+            auto_battery_eco=data.get("auto_battery_eco"),
+        )
+        return jsonify({"status": "success", "autopilot": status}), 200
+    except Exception as e:
+        return jsonify({"error": f"Failed to start Autopilot: {str(e)}"}), 500
+
+
+@schedule_bp.route("/autopilot/stop", methods=["POST"])
+def autopilot_stop_route():
+    """Stops the Autonomous OS Autopilot Governor loop."""
+    try:
+        status = get_os_governor().stop()
+        return jsonify({"status": "success", "autopilot": status}), 200
+    except Exception as e:
+        return jsonify({"error": f"Failed to stop Autopilot: {str(e)}"}), 500
+
+
+@schedule_bp.route("/autopilot/step", methods=["POST"])
+def autopilot_step_route():
+    """Executes one immediate Observe -> Decide -> Act cycle on real OS telemetry."""
+    data = request.get_json(silent=True) or {}
+    try:
+        gov = get_os_governor()
+        if data:
+            gov.configure(
+                mode=data.get("mode"),
+                cpu_hog_threshold=data.get("cpu_hog_threshold"),
+                threat_threshold=data.get("threat_threshold"),
+                focus_app=data.get("focus_app"),
+                auto_battery_eco=data.get("auto_battery_eco"),
+            )
+        cycle_res = gov.step_once()
+        return jsonify({"status": "success", "cycle_result": cycle_res, "autopilot": gov.get_status()}), 200
+    except Exception as e:
+        return jsonify({"error": f"Autopilot step failed: {str(e)}"}), 500
+
+
+@schedule_bp.route("/autopilot/rollback", methods=["POST"])
+def autopilot_rollback_route():
+    """1-Click Rollback: restores every modified PID back to its original Windows priority & core affinity."""
+    try:
+        res = get_os_governor().rollback_all()
+        return jsonify({"status": "success", **res, "autopilot": get_os_governor().get_status()}), 200
+    except Exception as e:
+        return jsonify({"error": f"Autopilot rollback failed: {str(e)}"}), 500
+
+
+@schedule_bp.route("/system/trim-ram", methods=["POST"])
+def trim_system_ram_route():
+    """Real Windows Working-Set Trimmer (EmptyWorkingSet via psapi.dll) with exact MB reclaimed."""
+    data = request.get_json(silent=True) or {}
+    pids = data.get("pids")
+    min_ram_mb = float(data.get("min_ram_mb", 100.0))
+    limit = int(data.get("limit", 12))
+    try:
+        res = trim_process_working_sets(pids=pids, min_ram_mb=min_ram_mb, limit=limit)
+        return jsonify({"status": "success", **res}), 200
+    except Exception as e:
+        return jsonify({"error": f"RAM working-set trim failed: {str(e)}"}), 500
+
+
+@schedule_bp.route("/stress/workers", methods=["GET"])
+def list_stress_workers_route():
+    """Lists currently running safe OS stress-test demo workers."""
+    try:
+        workers = get_stress_manager().list_workers()
+        return jsonify({"status": "success", "count": len(workers), "workers": workers}), 200
+    except Exception as e:
+        return jsonify({"error": f"Failed to list stress workers: {str(e)}"}), 500
+
+
+@schedule_bp.route("/stress/spawn", methods=["POST"])
+def spawn_stress_worker_route():
+    """Spawns a real, self-terminating OS worker process (cpu_hog, io_burst, or interactive) for live demos."""
+    data = request.get_json(silent=True) or {}
+    profile = (data.get("profile") or "cpu_hog").strip().lower()
+    duration_sec = int(data.get("duration_sec", 25) or 25)
+    try:
+        worker = get_stress_manager().spawn(profile=profile, duration_sec=duration_sec)
+        return jsonify({"status": "success", "worker": worker}), 200
+    except Exception as e:
+        return jsonify({"error": f"Failed to spawn stress worker: {str(e)}"}), 500
+
+
+@schedule_bp.route("/stress/stop", methods=["POST"])
+def stop_stress_workers_route():
+    """Immediately terminates all active stress-test demo workers."""
+    try:
+        stopped = get_stress_manager().stop_all()
+        return jsonify({"status": "success", "stopped_count": stopped}), 200
+    except Exception as e:
+        return jsonify({"error": f"Failed to stop stress workers: {str(e)}"}), 500
+
 
 
 

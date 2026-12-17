@@ -8,8 +8,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from scheduler.algorithms import (
     schedule_fcfs,
     schedule_sjf_non_preemptive,
+    schedule_srtf,
     schedule_round_robin,
     schedule_priority_non_preemptive,
+    schedule_priority_preemptive,
+    schedule_mlfq,
     schedule_ai_mode,
     schedule_multicore,
     compare_all_algorithms
@@ -141,4 +144,78 @@ def test_anomaly_detection():
     assert anomalies[0]["is_anomaly"] is True
     assert "Memory Leak" in anomalies[0]["anomaly_type"]
     assert anomalies[1]["is_anomaly"] is False
+
+
+def test_srtf_preemptive():
+    tasks = [
+        {"name": "Long", "arrival": 0, "burst": 8, "priority": 2},
+        {"name": "Short", "arrival": 1, "burst": 2, "priority": 2}
+    ]
+    result = schedule_srtf(tasks)
+    assert "SRTF" in result["algorithm"]
+    assert result["order"] == ["Long", "Short", "Long"]
+    assert result["total_time"] == 10
+    short_task = next(t for t in result["tasks"] if t["name"] == "Short")
+    assert short_task["completion_time"] == 3
+
+
+def test_priority_preemptive():
+    tasks = [
+        {"name": "LowPrio", "arrival": 0, "burst": 6, "priority": 4},
+        {"name": "Urgent", "arrival": 2, "burst": 2, "priority": 1}
+    ]
+    result = schedule_priority_preemptive(tasks)
+    assert "Preemptive" in result["algorithm"]
+    assert result["order"] == ["LowPrio", "Urgent", "LowPrio"]
+    urgent = next(t for t in result["tasks"] if t["name"] == "Urgent")
+    assert urgent["waiting_time"] == 0
+
+
+def test_mlfq_and_diagnostics(sample_tasks):
+    result = schedule_mlfq(sample_tasks, q0=2, q1=4)
+    assert "MLFQ" in result["algorithm"]
+    assert len(result["tasks"]) == 4
+    assert result["total_time"] == 22
+    assert "energy_metrics" in result
+    assert "diagnostics" in result
+
+    # Convoy effect detection on FCFS
+    convoy_tasks = [
+        {"name": "HeavyRender", "arrival": 0, "burst": 14, "priority": 3},
+        {"name": "QuickAPI1", "arrival": 1, "burst": 1, "priority": 1},
+        {"name": "QuickAPI2", "arrival": 1, "burst": 1, "priority": 1},
+    ]
+    fcfs_res = schedule_fcfs(convoy_tasks, context_switch_cost=1.0)
+    assert fcfs_res["context_switches"] == 2
+    assert fcfs_res["context_switch_overhead"] == 2.0
+    diag_types = [d["type"] for d in fcfs_res["diagnostics"]]
+    assert "Convoy Effect" in diag_types
+
+
+def test_eco_energy_and_core_parking(sample_tasks):
+    eco_res = schedule_multicore(sample_tasks, num_cores=4, algorithm="ai", power_mode="eco")
+    assert eco_res["parked_cores"] == 2
+    assert eco_res["active_cores_used"] == 2
+    assert eco_res["energy_metrics"]["energy_saved_pct"] > 0
+
+
+def test_xai_decisions_and_model_metrics(sample_tasks):
+    res = schedule_ai_mode(sample_tasks)
+    assert "xai_decisions" in res
+    assert len(res["xai_decisions"]) == 4
+    assert "breakdown" in res["xai_decisions"][0]
+
+    predictor = get_ai_predictor()
+    metrics = predictor.get_model_metrics()
+    assert "r2_score" in metrics
+    assert "mae" in metrics
+    assert len(metrics["feature_importances"]) >= 4
+
+    retrain_res = predictor.retrain_with_feedback(
+        [{"name": "Test Render", "cpu_percent": 9.0, "memory_mb": 1600, "priority": 3, "burst": 12}],
+        save_dataset=False
+    )
+    assert retrain_res["status"] == "retrained"
+    assert retrain_res["added_samples"] == 1
+
 

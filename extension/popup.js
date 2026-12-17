@@ -47,19 +47,13 @@ function setApiBase(url) {
   }
 }
 
-// Initial Tasks (Populated with Realistic Chrome Workload immediately in Red & Green style!)
-const DEFAULT_CHROME_TASKS = [
-  { name: "Chrome Core (PID 15544)", arrival: 0, burst: 5, priority: 1, memory_mb: 173.9, cpu_percent: 0.7, process_type: "Browser Core" },
-  { name: "Chrome GPU (PID 16728)", arrival: 0, burst: 3, priority: 1, memory_mb: 48.8, cpu_percent: 4.2, process_type: "GPU Hardware" },
-  { name: "Tab: YouTube 4K Music Video", arrival: 1, burst: 12, priority: 1, memory_mb: 231.0, cpu_percent: 3.5, is_audible: true, is_active: true, process_type: "Tab Renderer" },
-  { name: "Tab: GitHub Repository", arrival: 2, burst: 6, priority: 2, memory_mb: 165.3, cpu_percent: 0.8, process_type: "Tab Renderer" },
-  { name: "Chrome Network Service (PID 16740)", arrival: 2, burst: 2, priority: 2, memory_mb: 55.9, cpu_percent: 0.3, process_type: "Network Service" },
-  { name: "Tab: ChatGPT / AI Workspace", arrival: 3, burst: 7, priority: 2, memory_mb: 97.6, cpu_percent: 1.1, process_type: "Tab Renderer" }
-];
+// Initial Tasks start empty and hydrate immediately from live host OS processes (zero dummy data)
+const DEFAULT_CHROME_TASKS = [];
 
 // Application State
 const state = {
-  tasks: JSON.parse(JSON.stringify(DEFAULT_CHROME_TASKS)),
+  tasks: [],
+  liveSampleOffset: 0,
   currentSchedule: null,
   isBackendOnline: false,
   anomalies: [],
@@ -77,9 +71,9 @@ const state = {
     lastActiveTask: null
   },
   chromeLive: {
-    totalProcesses: 35,
-    totalRamGb: 1.75,
-    totalRamMb: 1788.6,
+    totalProcesses: 0,
+    totalRamGb: 0,
+    totalRamMb: 0,
     totalCpu: 0.0,
     realTasks: [],
     processes: [],
@@ -322,19 +316,6 @@ function initApp() {
 
     const storageEl = document.getElementById("liveChromeCpu");
     if (storageEl) storageEl.textContent = `${telemetry.storage_quota_gb} GB`;
-
-    // Populate tailored mobile workload if on mobile device
-    if (telemetry.is_mobile && state.tasks.length === 0) {
-      state.tasks = [
-        { name: "Mobile: YouTube 1080p Music", arrival: 0, burst: 8, priority: 1, memory_mb: Math.round(telemetry.device_memory_gb * 24.5), cpu_percent: 2.8, is_audible: true, is_active: true, process_type: "Tab Renderer" },
-        { name: "Mobile: Instagram Web Feed", arrival: 1, burst: 5, priority: 2, memory_mb: Math.round(telemetry.device_memory_gb * 18.2), cpu_percent: 1.4, process_type: "Tab Renderer" },
-        { name: "Mobile: WhatsApp Web Chats", arrival: 1, burst: 3, priority: 2, memory_mb: Math.round(telemetry.device_memory_gb * 11.4), cpu_percent: 0.6, process_type: "Tab Renderer" },
-        { name: "Mobile: ChatGPT AI Workspace", arrival: 2, burst: 6, priority: 1, memory_mb: Math.round(telemetry.device_memory_gb * 14.8), cpu_percent: 1.1, process_type: "Tab Renderer" },
-        { name: "Mobile: WebGL 3D Game Canvas", arrival: 3, burst: 10, priority: 1, memory_mb: Math.round(telemetry.device_memory_gb * 32.0), cpu_percent: 4.5, process_type: "GPU Hardware" }
-      ];
-      renderTaskTable();
-      renderCandlesticks(state.tasks);
-    }
   });
 
   // Initialize Cyberpunk Audio FX state in UI
@@ -346,9 +327,13 @@ function initApp() {
   renderTaskTable();
   renderCandlesticks(state.tasks);
   checkBackendHealth();
-  
-  // Auto-sync real Chrome in background
-  fetchRealChromeData(false, false);
+
+  // Immediately hydrate queue & hardware sensors from real host OS (zero dummy data)
+  fetchRealChromeData(false, true);
+  fetchLiveHardwareTelemetry();
+  fetchAndRenderProcessTree();
+  fetchAutopilotStatus();
+  fetchStressWorkers();
 
   // Live Stream Polling every 2.5s
   startLiveStreamPolling();
@@ -377,26 +362,57 @@ function showToast(message, type = "info") {
 // ==========================================
 // THEME & MODE TOGGLE CONTROLLER
 // ==========================================
+const THEME_PRESETS = [
+  { id: "dark",    label: "Deep Navy + Cyan", icon: "🌌", metaColor: "#0B1220" },
+  { id: "aurora",  label: "Midnight Aurora",  icon: "✨", metaColor: "#090D18" },
+  { id: "sunset",  label: "Sunset Ember",     icon: "🌅", metaColor: "#140E16" },
+  { id: "emerald", label: "Emerald Matrix",   icon: "🌿", metaColor: "#071312" },
+  { id: "royal",   label: "Royal Gold",       icon: "👑", metaColor: "#0C101D" },
+  { id: "light",   label: "Daylight Crisp",   icon: "☀️", metaColor: "#F5F7FB" },
+  { id: "sakura",  label: "Sakura Blossom",   icon: "🌸", metaColor: "#FDF7FA" }
+];
+
+function applyThemePreset(themeId) {
+  const preset = THEME_PRESETS.find((t) => t.id === themeId) || THEME_PRESETS[0];
+  document.documentElement.setAttribute("data-theme", preset.id);
+  document.body.setAttribute("data-theme", preset.id);
+  localStorage.setItem("scheduler_theme", preset.id);
+
+  const icon = document.getElementById("themeToggleIcon");
+  if (icon) icon.textContent = preset.icon;
+
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute("content", preset.metaColor);
+
+  document.querySelectorAll(".theme-swatch-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.themeChoice === preset.id);
+  });
+
+  return preset;
+}
+
 function setupThemeToggle() {
   const btnTheme = document.getElementById("btnThemeToggle");
-  const icon = document.getElementById("themeToggleIcon");
-  
   const savedTheme = localStorage.getItem("scheduler_theme") || "dark";
-  document.documentElement.setAttribute("data-theme", savedTheme);
-  document.body.setAttribute("data-theme", savedTheme);
-  if (icon) icon.textContent = savedTheme === "light" ? "🌙" : "☀️";
+  applyThemePreset(savedTheme);
 
   if (btnTheme) {
     btnTheme.addEventListener("click", () => {
       const current = document.documentElement.getAttribute("data-theme") || "dark";
-      const next = current === "light" ? "dark" : "light";
-      document.documentElement.setAttribute("data-theme", next);
-      document.body.setAttribute("data-theme", next);
-      localStorage.setItem("scheduler_theme", next);
-      if (icon) icon.textContent = next === "light" ? "🌙" : "☀️";
-      showToast(`Switched to ${next === "light" ? "Light" : "Dark"} theme!`, "info");
+      const idx = THEME_PRESETS.findIndex((t) => t.id === current);
+      const nextPreset = THEME_PRESETS[(idx + 1) % THEME_PRESETS.length];
+      applyThemePreset(nextPreset.id);
+      showToast(`Switched to ${nextPreset.label} theme!`, "info");
     });
   }
+
+  document.querySelectorAll(".theme-swatch-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const choice = btn.dataset.themeChoice;
+      const applied = applyThemePreset(choice);
+      showToast(`Applied ${applied.label} palette!`, "success");
+    });
+  });
 }
 
 function setupModeToggle() {
@@ -446,6 +462,7 @@ function switchTab(tabId) {
     "ganttTab": "resultsSection",
     "simulationTab": "resultsSection",
     "compareTab": "resultsSection",
+    "xaiTab": "resultsSection",
     "historyTab": "resultsSection",
     "appsFilesTab": "liveSection",
     "chromeLiveTab": "liveSection",
@@ -531,6 +548,9 @@ function switchTab(tabId) {
     renderCandlesticks(state.tasks);
   } else if (targetId === "historyTab") {
     fetchHistory();
+  } else if (targetId === "xaiTab") {
+    fetchXaiMetrics();
+    renderXaiDecisions(state.currentSchedule);
   } else if (targetId === "systemTab") {
     fetchSystemProcesses();
   } else if (targetId === "simulationTab" && state.currentSchedule) {
@@ -692,7 +712,11 @@ async function measureClientDeviceMetrics() {
 // ==========================================
 // REAL-TIME CHROME & DEVICE DATA INTEGRATION
 // ==========================================
+let isChromeSyncInFlight = false;
+
 async function fetchRealChromeData(autoSchedule = false, overwriteQueue = false) {
+  if (!autoSchedule && !overwriteQueue && isChromeSyncInFlight) return;
+  isChromeSyncInFlight = true;
   const currentApi = getApiBase();
   try {
     const telemetry = await measureClientDeviceMetrics();
@@ -733,14 +757,18 @@ async function fetchRealChromeData(autoSchedule = false, overwriteQueue = false)
       }
     }
 
+    const controller = new AbortController();
+    const syncTimeout = setTimeout(() => controller.abort(), 5000);
     const res = await fetch(`${currentApi}/chrome/sync`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
       body: JSON.stringify({
         tabs: openTabs,
         client_device: telemetry
       })
     });
+    clearTimeout(syncTimeout);
 
     if (res.ok) {
       const data = await res.json();
@@ -815,6 +843,8 @@ async function fetchRealChromeData(autoSchedule = false, overwriteQueue = false)
     }
   } catch (err) {
     console.warn("Real-time device fetch notice:", err);
+  } finally {
+    isChromeSyncInFlight = false;
   }
 }
 
@@ -1427,6 +1457,9 @@ function startLiveStreamPolling() {
     const toggle = document.getElementById("toggleLiveStream");
     if (toggle && toggle.checked) {
       fetchRealChromeData(false, false);
+      fetchLiveHardwareTelemetry();
+      fetchAutopilotStatus();
+      fetchStressWorkers();
     }
   }, 2500);
 }
@@ -1772,10 +1805,10 @@ function renderTaskTable() {
   if (!tbody) return;
 
   tbody.innerHTML = "";
-  countBadge.textContent = `${state.tasks.length} Chrome Task${state.tasks.length === 1 ? '' : 's'}`;
+  countBadge.textContent = `${state.tasks.length} Live Process${state.tasks.length === 1 ? '' : 'es'}`;
 
   if (state.tasks.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="6" class="text-center text-muted" style="padding: 16px;">Queue is empty. Click "Sync Chrome" at top to pull live browser tasks.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="text-center text-muted" style="padding: 16px;">Syncing live host OS processes... or click "Sample Live OS" / "Sync Device".</td></tr>`;
     updateCyberShieldUi();
     return;
   }
@@ -1809,22 +1842,36 @@ function renderTaskTable() {
 
     const threatLabel = isQuarantined ? "🛡️ Quarantined" : (threat.is_critical ? `🚨 ${threat.threat_score}% Miner!` : (threat.is_threat ? `⚠️ ${threat.threat_score}% Heavy` : `🟢 ${threat.threat_score}% Safe`));
 
+    const ioBadge = (t.io_write_kbps || t.io_read_kbps) ? `<span style="font-size: 9.5px; color: var(--text-dim); margin-left: 4px;">I/O:${Math.round((t.io_read_kbps || 0) + (t.io_write_kbps || 0))}KB/s</span>` : '';
+
     tr.innerHTML = `
       <td>
         <div style="display: flex; align-items: center; gap: 4px;">
           ${activeDot}${audioIcon}
           <input type="text" class="table-input task-name-input" data-idx="${idx}" value="${escapeHtml(t.name)}" placeholder="Task Name">
         </div>
-        <div style="margin-top: 2px;">${memBadge}${pidBadge}</div>
+        <div style="margin-top: 2px;">${memBadge}${pidBadge}${ioBadge}</div>
       </td>
       <td>
         <input type="number" min="0" max="99" class="table-input task-arrival-input" data-idx="${idx}" value="${t.arrival}">
       </td>
       <td>
-        <input type="number" min="0" max="99" class="table-input task-burst-input" data-idx="${idx}" value="${t.burst}" placeholder="Auto (AI)">
+        <input type="number" min="0" max="99" class="table-input task-burst-input" data-idx="${idx}" value="${t.burst}" placeholder="Auto">
+      </td>
+      <td>
+        <input type="number" min="0" max="30" class="table-input task-io-input" data-idx="${idx}" value="${t.io_burst || 0}" title="I/O Wait duration (0 = CPU only)">
       </td>
       <td>
         <input type="number" min="1" max="10" class="table-input task-priority-input" data-idx="${idx}" value="${t.priority}" ${isQuarantined ? 'title="Demoted by Cyber Shield"' : ''}>
+      </td>
+      <td>
+        <select class="table-input task-lock-select" data-idx="${idx}" title="Resource Hold / Wait lock pair for Deadlock Wait-For analysis">
+          <option value="" ${!t.resource_hold && !t.resource_wait ? "selected" : ""}>None</option>
+          <option value="Disk_IO|" ${t.resource_hold === "Disk_IO" && !t.resource_wait ? "selected" : ""}>Hold: Disk</option>
+          <option value="Net_Socket|" ${t.resource_hold === "Net_Socket" && !t.resource_wait ? "selected" : ""}>Hold: Net</option>
+          <option value="Disk_IO|DB_Mutex" ${t.resource_hold === "Disk_IO" && t.resource_wait === "DB_Mutex" ? "selected" : ""}>Hold Disk → Wait DB</option>
+          <option value="DB_Mutex|Disk_IO" ${t.resource_hold === "DB_Mutex" && t.resource_wait === "Disk_IO" ? "selected" : ""}>Hold DB → Wait Disk</option>
+        </select>
       </td>
       <td>
         <div style="display: flex; flex-direction: column; gap: 2px;">
@@ -1906,6 +1953,21 @@ function renderTaskTable() {
       const idx = parseInt(e.target.dataset.idx);
       state.tasks[idx].priority = parseInt(e.target.value) || 1;
       renderCandlesticks(state.tasks);
+    });
+  });
+  tbody.querySelectorAll(".task-io-input").forEach(input => {
+    input.addEventListener("input", (e) => {
+      const idx = parseInt(e.target.dataset.idx);
+      state.tasks[idx].io_burst = Math.max(0, parseInt(e.target.value) || 0);
+    });
+  });
+  tbody.querySelectorAll(".task-lock-select").forEach(sel => {
+    sel.addEventListener("change", (e) => {
+      const idx = parseInt(e.target.dataset.idx);
+      const val = e.target.value || "";
+      const [hold, wait] = val.split("|");
+      state.tasks[idx].resource_hold = hold || null;
+      state.tasks[idx].resource_wait = wait || null;
     });
   });
 
@@ -2000,6 +2062,9 @@ async function handleRunSchedule() {
   const alg = document.getElementById("algorithmSelect").value;
   const timeQuantum = parseInt(document.getElementById("timeQuantum").value) || 2;
   const numCores = parseInt(document.getElementById("cpuCoresSelect")?.value) || 4;
+  const powerMode = document.getElementById("powerModeSelect")?.value || "balanced";
+  const contextSwitchCost = parseFloat(document.getElementById("contextSwitchSelect")?.value) || 0;
+  const autoResolveDeadlock = Boolean(document.getElementById("chkAutoResolveDeadlock")?.checked);
   state.numCores = numCores;
   const currentApi = getApiBase();
 
@@ -2011,6 +2076,9 @@ async function handleRunSchedule() {
         algorithm: alg,
         time_quantum: timeQuantum,
         num_cores: numCores,
+        power_mode: powerMode,
+        context_switch_cost: contextSwitchCost,
+        auto_resolve_deadlock: autoResolveDeadlock,
         tasks: state.tasks
       })
     });
@@ -2041,7 +2109,16 @@ async function handleRunSchedule() {
     }
 
     renderGanttAndResults(data);
+    renderXaiDecisions(data);
     renderCandlesticks(state.tasks);
+    if (data.deadlock_analysis) renderDeadlockGraph(data.deadlock_analysis);
+    const whatIfSlider = document.getElementById("whatIfSlider");
+    if (whatIfSlider) {
+      whatIfSlider.max = Math.max(1, Math.round(data.total_time || 10));
+      whatIfSlider.value = Math.min(parseInt(whatIfSlider.value) || 0, parseInt(whatIfSlider.max));
+      const lbl = document.getElementById("whatIfTimeLabel");
+      if (lbl) lbl.textContent = `${whatIfSlider.value}s`;
+    }
     switchTab("ganttTab");
   } catch (err) {
     showToast(`Error: ${err.message}`, "error");
@@ -2059,6 +2136,44 @@ function renderGanttAndResults(data) {
   document.getElementById("resAvgTAT").innerHTML = `${data.avg_turnaround_time} <small>s</small>`;
   document.getElementById("resCpuUtil").textContent = `${data.cpu_utilization}%`;
   document.getElementById("resTotalTime").textContent = `Makespan: ${data.total_time}s`;
+
+  const csEl = document.getElementById("resContextSwitches");
+  if (csEl) {
+    const csCount = data.context_switches ?? 0;
+    const csOv = data.context_switch_overhead ?? 0;
+    csEl.textContent = csOv > 0 ? `Context Switches: ${csCount} (+${csOv}s)` : `Context Switches: ${csCount}`;
+  }
+
+  const energyVal = document.getElementById("resEnergyVal");
+  const energySub = document.getElementById("resEnergySub");
+  if (energyVal && data.energy_metrics) {
+    const em = data.energy_metrics;
+    energyVal.textContent = `${em.total_energy_joules} J`;
+    if (energySub) {
+      const savedTxt = em.energy_saved_pct > 0 ? ` · ${em.energy_saved_pct}% Saved` : "";
+      energySub.textContent = `${(em.power_mode || "balanced").toUpperCase()} (${em.avg_power_watts}W${savedTxt})`;
+    }
+  }
+
+  // Render OS Pathology Diagnostics Banner (Convoy Effect / Starvation / Health)
+  const diagBanner = document.getElementById("osDiagnosticsBanner");
+  if (diagBanner) {
+    const diags = data.diagnostics || [];
+    if (diags.length === 0) {
+      diagBanner.style.display = "none";
+    } else {
+      diagBanner.style.display = "flex";
+      diagBanner.innerHTML = diags.map(d => `
+        <div class="diag-item ${escapeHtml(d.severity || 'info')}">
+          <div>
+            <strong>${escapeHtml(d.title)}</strong>
+            <div class="text-muted" style="font-size: 11.5px; margin-top: 2px;">${escapeHtml(d.detail)}</div>
+          </div>
+          <span class="badge">${escapeHtml(d.type)}</span>
+        </div>
+      `).join("");
+    }
+  }
 
   // Update Cyber Threat Audit Card in Results
   const resSecVal = document.getElementById("resSecurityVal");
@@ -2126,6 +2241,10 @@ function renderGanttAndResults(data) {
     document.getElementById("mcCoresCount").textContent = `${numCores} Cores SMP`;
     document.getElementById("mcSpeedupVal").textContent = `${speedup}x`;
     document.getElementById("mcEfficiencyVal").textContent = `${efficiency}%`;
+    const cacheHitEl = document.getElementById("mcCacheHitVal");
+    if (cacheHitEl && data.cache_locality) {
+      cacheHitEl.textContent = `${data.cache_locality.cache_hit_rate_pct}% (${data.cache_locality.cache_hits}H/${data.cache_locality.cache_misses}M)`;
+    }
 
     multicoreGantt.innerHTML = "";
     const makespan = data.total_time || (data.multicore ? data.multicore.makespan : 1);
@@ -2236,8 +2355,10 @@ async function handleCompareAll() {
     return;
   }
 
-  showToast("Running side-by-side benchmark across 5 algorithms...", "info");
+  showToast("Running side-by-side benchmark across 8 OS & AI algorithms...", "info");
   const timeQuantum = parseInt(document.getElementById("timeQuantum").value) || 2;
+  const powerMode = document.getElementById("powerModeSelect")?.value || "balanced";
+  const contextSwitchCost = parseFloat(document.getElementById("contextSwitchSelect")?.value) || 0;
   const currentApi = getApiBase();
 
   try {
@@ -2246,6 +2367,8 @@ async function handleCompareAll() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         time_quantum: timeQuantum,
+        power_mode: powerMode,
+        context_switch_cost: contextSwitchCost,
         tasks: state.tasks
       })
     });
@@ -2253,9 +2376,10 @@ async function handleCompareAll() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Comparison failed");
 
+    state.lastComparison = data;
     renderComparisonResults(data);
     switchTab("compareTab");
-    showToast("Benchmark completed!", "success");
+    showToast("Benchmark completed across 8 algorithms!", "success");
   } catch (err) {
     showToast(`Comparison error: ${err.message}`, "error");
   }
@@ -2294,6 +2418,8 @@ function renderComparisonResults(data) {
       <td>${stats.avg_response_time}s</td>
       <td>${stats.cpu_utilization}%</td>
       <td>${stats.total_time}s</td>
+      <td>${stats.context_switches ?? 0}</td>
+      <td>${stats.energy_joules ?? 0} J</td>
       <td><small class="text-muted">${(stats.order || []).join(" &rarr; ")}</small></td>
     `;
     tbody.appendChild(tr);
@@ -2415,6 +2541,7 @@ function updateSimulationView() {
 
   // Update Candlestick Visualizer dynamically with active process!
   updateCandlestickSimulation(t, activeBlock, tasks);
+  updateFiveStatePipeline(t);
 
   const coresContainer = document.getElementById("simCoresContainer");
 
@@ -2554,7 +2681,7 @@ function updateSimulationView() {
 async function fetchSystemProcesses() {
   const currentApi = getApiBase();
   const tbody = document.getElementById("systemProcsTableBody");
-  tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted" style="padding: 16px;">Inspecting system processes...</td></tr>`;
+  tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 16px;">Inspecting system processes...</td></tr>`;
 
   try {
     const res = await fetch(`${currentApi}/system-processes?limit=15`);
@@ -2564,17 +2691,89 @@ async function fetchSystemProcesses() {
     tbody.innerHTML = "";
     (data.processes || []).forEach(proc => {
       const tr = document.createElement("tr");
+      const niceLabel = (proc.nice_label || "Normal").toLowerCase();
+      const totalC = proc.total_cpu_cores || 4;
+      const affCores = proc.affinity_cores || [];
+      const affPreset = affCores.length >= totalC ? "all" : (affCores.length === 1 && affCores[0] === 0 ? "core0" : (affCores[0] >= Math.floor(totalC / 2) ? "upper_half" : "half"));
+      const isStopped = (proc.status || "").toLowerCase() === "stopped";
+      if (isStopped) tr.style.opacity = "0.65";
+
+      const behBadges = [];
+      if ((proc.num_children || 0) >= 5) behBadges.push(`<span class="badge badge-accent">${proc.num_children} children</span>`);
+      if ((proc.io_write_kbps || 0) >= 1000) behBadges.push(`<span class="badge" style="color:#f43f5e;">High Disk Write</span>`);
+      if ((proc.net_connections || 0) >= 6) behBadges.push(`<span class="badge">${proc.net_connections} sockets</span>`);
+      const ioText = `${proc.io_read_kbps || 0}R / ${proc.io_write_kbps || 0}W KB/s`;
+
       tr.innerHTML = `
-        <td><input type="checkbox" class="proc-checkbox" data-name="${escapeHtml(proc.name)}" data-cpu="${proc.cpu_percent}" data-mem="${proc.memory_mb}" checked></td>
+        <td><input type="checkbox" class="proc-checkbox" data-name="${escapeHtml(proc.name)}" data-pid="${proc.pid}" data-cpu="${proc.cpu_percent}" data-mem="${proc.memory_mb}" data-ioburst="${proc.io_burst || 0}" checked></td>
         <td><code>${proc.pid}</code></td>
-        <td><strong>${escapeHtml(proc.name)}</strong></td>
+        <td>
+          <strong>${escapeHtml(proc.name)}</strong>${isStopped ? ' <span class="badge">Paused</span>' : ''}
+          ${behBadges.length ? `<div style="margin-top:2px; display:flex; gap:4px; flex-wrap:wrap;">${behBadges.join("")}</div>` : ''}
+        </td>
         <td>${proc.cpu_percent}%</td>
         <td>${proc.memory_mb} MB</td>
+        <td><small>${ioText}</small></td>
+        <td>
+          <select class="priority-tuner-select" data-pid="${proc.pid}" title="Change live Windows scheduling priority">
+            <option value="idle" ${niceLabel === "idle" ? "selected" : ""}>Idle</option>
+            <option value="below_normal" ${niceLabel === "below normal" ? "selected" : ""}>Below Normal</option>
+            <option value="normal" ${niceLabel === "normal" ? "selected" : ""}>Normal</option>
+            <option value="above_normal" ${niceLabel === "above normal" ? "selected" : ""}>Above Normal</option>
+            <option value="high" ${niceLabel === "high" ? "selected" : ""}>High</option>
+          </select>
+        </td>
+        <td>
+          <select class="priority-tuner-select affinity-tuner-select" data-pid="${proc.pid}" title="Pin process to specific physical/logical CPU cores (${escapeHtml(proc.affinity_label || 'All')})">
+            <option value="all" ${affPreset === "all" ? "selected" : ""}>All (${totalC}C)</option>
+            <option value="core0" ${affPreset === "core0" ? "selected" : ""}>Core 0 Only</option>
+            <option value="half" ${affPreset === "half" ? "selected" : ""}>Cores 0-${Math.max(0, Math.floor(totalC / 2) - 1)}</option>
+            <option value="upper_half" ${affPreset === "upper_half" ? "selected" : ""}>Cores ${Math.floor(totalC / 2)}-${totalC - 1}</option>
+          </select>
+        </td>
+        <td style="text-align: center; display: flex; gap: 4px; justify-content: center;">
+          <button class="btn btn-xs ${isStopped ? 'btn-primary' : 'btn-danger'} btn-proc-suspend" data-pid="${proc.pid}" data-stopped="${isStopped ? '1' : '0'}" title="${isStopped ? 'Resume paused process threads' : 'Pause (suspend) process CPU threads'}">
+            ${isStopped ? '▶' : '⏸'}
+          </button>
+          <button class="btn btn-xs btn-secondary btn-proc-throttle" data-pid="${proc.pid}" title="Duty-Cycle Throttle to ~25% CPU + Pin to last core for 6s">
+            ⚡25%
+          </button>
+        </td>
       `;
       tbody.appendChild(tr);
     });
+
+    tbody.querySelectorAll(".btn-proc-throttle").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        await throttleSystemProcessCpu(btn.dataset.pid);
+      });
+    });
+
+    tbody.querySelectorAll(".priority-tuner-select:not(.affinity-tuner-select)").forEach(sel => {
+      sel.addEventListener("change", async (e) => {
+        const pid = e.target.dataset.pid;
+        const prioClass = e.target.value;
+        await tuneSystemProcessPriority(pid, prioClass);
+      });
+    });
+
+    tbody.querySelectorAll(".affinity-tuner-select").forEach(sel => {
+      sel.addEventListener("change", async (e) => {
+        const pid = e.target.dataset.pid;
+        const preset = e.target.value;
+        await setSystemProcessAffinity(pid, preset);
+      });
+    });
+
+    tbody.querySelectorAll(".btn-proc-suspend").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const pid = btn.dataset.pid;
+        const isStopped = btn.dataset.stopped === "1";
+        await toggleSystemProcessSuspend(pid, isStopped);
+      });
+    });
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted" style="padding: 16px;">Failed to fetch system processes: ${err.message}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 16px;">Failed to fetch system processes: ${err.message}</td></tr>`;
   }
 }
 
@@ -2588,18 +2787,23 @@ function importSelectedProcesses() {
   const imported = [];
   checked.forEach((cb, i) => {
     const name = cb.dataset.name;
+    const pid = cb.dataset.pid ? parseInt(cb.dataset.pid) : null;
+    const ioBurst = parseInt(cb.dataset.ioburst) || 0;
     const mem = parseFloat(cb.dataset.mem) || 50;
     const cpu = parseFloat(cb.dataset.cpu) || 1;
     const burst = Math.max(1, Math.min(18, Math.round((mem / 120) + (cpu / 8))));
     const priority = cpu > 5 ? 1 : (mem > 200 ? 2 : 3);
 
     imported.push({
-      name: name,
+      name: pid ? `${name} (PID ${pid})` : name,
+      pid: pid,
       arrival: i,
       burst: burst,
+      io_burst: ioBurst,
       priority: priority,
       memory_mb: mem,
-      cpu_percent: cpu
+      cpu_percent: cpu,
+      is_real_os: true
     });
   });
 
@@ -3098,8 +3302,8 @@ function setupEventListeners() {
   // Algorithm select changes
   const algSelect = document.getElementById("algorithmSelect");
   algSelect.addEventListener("change", () => {
-    const isRR = algSelect.value === "rr";
-    document.getElementById("quantumGroup").style.display = isRR ? "flex" : "none";
+    const needsQuantum = algSelect.value === "rr" || algSelect.value === "mlfq";
+    document.getElementById("quantumGroup").style.display = needsQuantum ? "flex" : "none";
   });
 
   // Presets select
@@ -3136,24 +3340,8 @@ function setupEventListeners() {
     showToast("Cleared queue", "info");
   });
 
-  // Randomize Tasks
-  document.getElementById("btnRandomize").addEventListener("click", () => {
-    const names = ["Chrome: YouTube 4K Stream", "Chrome: GitHub Pull Request", "Chrome: WebGL 3D Canvas", "Chrome: ChatGPT Workspace", "Chrome: Stack Overflow", "Chrome: Gmail Client"];
-    const count = 5;
-    state.tasks = [];
-    for (let i = 0; i < count; i++) {
-      state.tasks.push({
-        name: names[i % names.length],
-        arrival: Math.floor(Math.random() * 3),
-        burst: Math.floor(Math.random() * 8) + 2,
-        priority: Math.floor(Math.random() * 3) + 1,
-        is_real_chrome: true
-      });
-    }
-    renderTaskTable();
-    renderCandlesticks(state.tasks);
-    showToast("Generated realistic browser tasks", "info");
-  });
+  // Sample Live Running OS Processes (replaces fake Randomize)
+  document.getElementById("btnRandomize").addEventListener("click", sampleLiveOsTasks);
 
   // AI Auto-Estimate All Empty/Zero Fields
   document.getElementById("btnAiAutoPredict").addEventListener("click", handleAiAutoPredictAll);
@@ -3163,8 +3351,86 @@ function setupEventListeners() {
   document.getElementById("btnCompareAll").addEventListener("click", handleCompareAll);
   document.getElementById("btnRefreshCompare").addEventListener("click", handleCompareAll);
 
-  // Export JSON
+  // Export JSON & Evaluation PDF Report
   document.getElementById("btnExportJson").addEventListener("click", exportScheduleJson);
+  const btnReport = document.getElementById("btnExportReport");
+  if (btnReport) btnReport.addEventListener("click", exportEvaluationReportPdf);
+
+  // NL Prompt-to-Schedule Generator
+  const btnPrompt = document.getElementById("btnGenerateFromPrompt");
+  if (btnPrompt) btnPrompt.addEventListener("click", handleGenerateFromPrompt);
+  const nlInput = document.getElementById("nlPromptInput");
+  if (nlInput) {
+    nlInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        handleGenerateFromPrompt();
+      }
+    });
+  }
+  document.querySelectorAll(".nl-chip").forEach(chip => {
+    chip.addEventListener("click", () => {
+      if (nlInput) nlInput.value = chip.dataset.prompt || "";
+      handleGenerateFromPrompt();
+    });
+  });
+
+  // Live Chaos Interrupt Injector
+  const btnInterrupt = document.getElementById("btnInjectInterrupt");
+  if (btnInterrupt) btnInterrupt.addEventListener("click", handleInjectInterrupt);
+
+  // XAI & Model Retraining Lab
+  const btnRefreshXai = document.getElementById("btnRefreshXai");
+  if (btnRefreshXai) btnRefreshXai.addEventListener("click", fetchXaiMetrics);
+  const btnRetrainAi = document.getElementById("btnRetrainAi");
+  if (btnRetrainAi) btnRetrainAi.addEventListener("click", retrainAiModel);
+
+  // Viva Focus Mode (Real Windows Priority Tuning)
+  const btnFocusMode = document.getElementById("btnVivaFocusMode");
+  if (btnFocusMode) btnFocusMode.addEventListener("click", triggerVivaFocusMode);
+
+  // New Real-Time Differentiator Event Listeners
+  const btnStartRace = document.getElementById("btnStartRace");
+  if (btnStartRace) btnStartRace.addEventListener("click", startAlgorithmGrandPrix);
+
+  const btnTrainRl = document.getElementById("btnTrainRlAgent");
+  if (btnTrainRl) btnTrainRl.addEventListener("click", trainRlPolicyAgent);
+
+  const btnWhatIf = document.getElementById("btnRunWhatIf");
+  if (btnWhatIf) btnWhatIf.addEventListener("click", runWhatIfCounterfactual);
+
+  const whatIfSlider = document.getElementById("whatIfSlider");
+  if (whatIfSlider) {
+    whatIfSlider.addEventListener("input", () => {
+      const lbl = document.getElementById("whatIfTimeLabel");
+      if (lbl) lbl.textContent = `${whatIfSlider.value}s`;
+    });
+  }
+
+  const btnResolveDeadlock = document.getElementById("btnResolveDeadlock");
+  if (btnResolveDeadlock) btnResolveDeadlock.addEventListener("click", resolveDeadlockAndRerun);
+
+  const btnRefreshTree = document.getElementById("btnRefreshProcTree");
+  if (btnRefreshTree) btnRefreshTree.addEventListener("click", fetchAndRenderProcessTree);
+
+  // Autonomous OS Autopilot, RAM Trimmer & Stress Demo Spawner Listeners
+  const btnApToggle = document.getElementById("btnAutopilotToggle");
+  if (btnApToggle) btnApToggle.addEventListener("click", toggleAutopilotGovernor);
+
+  const btnApStep = document.getElementById("btnAutopilotStep");
+  if (btnApStep) btnApStep.addEventListener("click", stepAutopilotGovernor);
+
+  const btnApRollback = document.getElementById("btnAutopilotRollback");
+  if (btnApRollback) btnApRollback.addEventListener("click", rollbackAutopilotChanges);
+
+  const btnTrimRam = document.getElementById("btnTrimWindowsRam");
+  if (btnTrimRam) btnTrimRam.addEventListener("click", trimRealWindowsRam);
+
+  const btnSpawnWorker = document.getElementById("btnSpawnStressWorker");
+  if (btnSpawnWorker) btnSpawnWorker.addEventListener("click", spawnLiveStressWorker);
+
+  const btnStopWorkers = document.getElementById("btnStopStressWorkers");
+  if (btnStopWorkers) btnStopWorkers.addEventListener("click", stopLiveStressWorkers);
 
   // Full Tab Button
   document.getElementById("btnOpenNewTab").addEventListener("click", () => {
@@ -3314,6 +3580,7 @@ function setupEventListeners() {
 // ========================================================
 function setupAiTutor() {
   const btnOpen = document.getElementById("btnOpenAiTutor");
+  const btnHeaderOpen = document.getElementById("btnHeaderAiTutor");
   const btnClose = document.getElementById("btnCloseAiTutor");
   const drawer = document.getElementById("aiTutorDrawer");
   const form = document.getElementById("tutorChatForm");
@@ -3326,16 +3593,19 @@ function setupAiTutor() {
   const keyInput = document.getElementById("tutorApiKeyInput");
   const btnSaveKey = document.getElementById("btnSaveTutorKey");
 
-  if (!btnOpen || !drawer) return;
+  if (!drawer) return;
 
-  btnOpen.addEventListener("click", () => {
+  const toggleDrawer = () => {
     const isVisible = drawer.style.display !== "none";
     drawer.style.display = isVisible ? "none" : "flex";
     if (!isVisible && input) {
       input.focus();
       audio.playContextSwitch();
     }
-  });
+  };
+
+  if (btnOpen) btnOpen.addEventListener("click", toggleDrawer);
+  if (btnHeaderOpen) btnHeaderOpen.addEventListener("click", toggleDrawer);
 
   if (btnClose) {
     btnClose.addEventListener("click", () => {
@@ -3453,5 +3723,1035 @@ function setupAiTutor() {
       .replace(/\*(.*?)\*/g, "<em>$1</em>")
       .replace(/\n\n/g, "<br><br>")
       .replace(/\n/g, "<br>");
+  }
+}
+
+// ========================================================
+// EVALUATION UPGRADE CONTROLLERS (All 7 Features)
+// ========================================================
+
+// 1. XAI Model Metrics & Online Retraining Lab
+async function fetchXaiMetrics() {
+  const currentApi = getApiBase();
+  try {
+    const res = await fetch(`${currentApi}/ai/metrics`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to load AI metrics");
+    const m = data.metrics || {};
+    state.lastXaiMetrics = m;
+
+    const modelEl = document.getElementById("xaiModelType");
+    const r2El = document.getElementById("xaiR2Score");
+    const maeEl = document.getElementById("xaiMaeScore");
+    const samplesEl = document.getElementById("xaiSampleCount");
+    const barsEl = document.getElementById("xaiFeatureBars");
+    const valBody = document.getElementById("xaiValidationBody");
+
+    if (modelEl) modelEl.textContent = m.model_type || "RandomForestRegressor";
+    if (r2El) r2El.textContent = m.r2_score != null ? `${(m.r2_score * 100).toFixed(1)}% (${m.r2_score})` : "--";
+    if (maeEl) maeEl.textContent = m.mae != null ? `±${m.mae}s` : "--";
+    if (samplesEl) samplesEl.textContent = m.samples || "--";
+
+    if (barsEl && Array.isArray(m.feature_importances)) {
+      barsEl.innerHTML = m.feature_importances.map(fi => `
+        <div class="bar-row">
+          <div class="bar-label" style="width: 210px;">${escapeHtml(fi.label)}</div>
+          <div class="bar-track">
+            <div class="bar-fill" style="width: ${Math.max(8, fi.importance_pct)}%; background: var(--primary);"></div>
+            <span class="bar-value">${fi.importance_pct}%</span>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    if (valBody && Array.isArray(m.validation_points)) {
+      if (m.validation_points.length === 0) {
+        valBody.innerHTML = `<tr><td colspan="5" class="text-center text-muted">No validation samples available.</td></tr>`;
+      } else {
+        valBody.innerHTML = m.validation_points.map((vp, idx) => {
+          const err = Math.abs(vp.actual_burst - vp.predicted_burst).toFixed(2);
+          return `
+            <tr>
+              <td>#${idx + 1}</td>
+              <td><strong>${escapeHtml(vp.workload_type)}</strong></td>
+              <td>${vp.actual_burst}s</td>
+              <td><span class="text-accent" style="font-weight: 600;">${vp.predicted_burst}s</span></td>
+              <td>±${err}s</td>
+            </tr>
+          `;
+        }).join("");
+      }
+    }
+  } catch (err) {
+    const barsEl = document.getElementById("xaiFeatureBars");
+    const valBody = document.getElementById("xaiValidationBody");
+    if (barsEl) barsEl.innerHTML = `<span class="text-muted">Could not load feature importances (${escapeHtml(err.message)}).</span>`;
+    if (valBody) valBody.innerHTML = `<tr><td colspan="5" class="text-center text-muted">Failed to load validation metrics: ${escapeHtml(err.message)}</td></tr>`;
+    showToast(`XAI metrics unavailable: ${err.message}`, "error");
+  }
+}
+
+async function retrainAiModel() {
+  const btn = document.getElementById("btnRetrainAi");
+  const statusEl = document.getElementById("xaiRetrainStatus");
+  const currentApi = getApiBase();
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Retraining RF...";
+  }
+  try {
+    const samples = (state.tasks || []).map(t => ({
+      name: t.name,
+      cpu_percent: t.cpu_percent || 4.0,
+      memory_mb: t.memory_mb || 256.0,
+      priority: t.priority || 2,
+      burst: t.burst || 5
+    }));
+    const res = await fetch(`${currentApi}/ai/retrain`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ samples, save_dataset: true })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Retrain failed");
+
+    if (statusEl) {
+      statusEl.textContent = `Retrained +${data.added_samples} samples (R²: ${data.after?.r2_score})`;
+    }
+    showToast(`AI Model retrained! R²=${data.after?.r2_score}, MAE=±${data.after?.mae}s`, "success");
+    await fetchXaiMetrics();
+  } catch (err) {
+    showToast(`Retrain error: ${err.message}`, "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🧠 Retrain AI on Live Telemetry";
+    }
+  }
+}
+
+function renderXaiDecisions(data) {
+  const tbody = document.getElementById("xaiDecisionsBody");
+  if (!tbody) return;
+  const decisions = (data && data.xai_decisions) || [];
+  if (decisions.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center text-muted">Run the scheduler in AI Smart Mode to see step-by-step decision explanations.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = decisions.map(d => `
+    <tr>
+      <td><strong>#${d.step}</strong></td>
+      <td><strong>${escapeHtml(d.task)}</strong></td>
+      <td><span class="badge">${escapeHtml(d.workload_type || "General")}</span></td>
+      <td>T = ${d.dispatched_at}s</td>
+      <td><span class="text-accent" style="font-weight: 700;">${d.ai_score}</span></td>
+      <td><small class="text-muted">${escapeHtml(d.reason)}</small></td>
+    </tr>
+  `).join("");
+}
+
+// 2. Natural Language Prompt-to-Schedule Generator
+async function handleGenerateFromPrompt() {
+  const input = document.getElementById("nlPromptInput");
+  const btn = document.getElementById("btnGenerateFromPrompt");
+  const promptText = input ? input.value.trim() : "";
+  if (!promptText) {
+    showToast("Enter a prompt describing the workload to generate!", "info");
+    return;
+  }
+  const currentApi = getApiBase();
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Parsing...";
+  }
+  try {
+    const res = await fetch(`${currentApi}/ai/parse-prompt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: promptText })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Prompt parsing failed");
+
+    state.tasks = data.tasks || [];
+    const algSelect = document.getElementById("algorithmSelect");
+    if (algSelect && data.recommended_algorithm) {
+      algSelect.value = data.recommended_algorithm;
+      const needsQuantum = algSelect.value === "rr" || algSelect.value === "mlfq";
+      const qGroup = document.getElementById("quantumGroup");
+      if (qGroup) qGroup.style.display = needsQuantum ? "flex" : "none";
+    }
+    const coresSelect = document.getElementById("cpuCoresSelect");
+    if (coresSelect && data.num_cores) {
+      const nearest = [1, 2, 4, 8].reduce((a, b) => Math.abs(b - data.num_cores) < Math.abs(a - data.num_cores) ? b : a);
+      coresSelect.value = String(nearest);
+    }
+
+    renderTaskTable();
+    renderCandlesticks(state.tasks);
+    audio.playContextSwitch();
+    showToast(data.summary || `Generated ${state.tasks.length} tasks!`, "success");
+  } catch (err) {
+    showToast(`Prompt error: ${err.message}`, "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "✨ Generate Tasks";
+    }
+  }
+}
+
+// 3. Live Chaos Interrupt Injector (Mid-Simulation Reschedule)
+async function handleInjectInterrupt() {
+  if (!state.currentSchedule) {
+    showToast("Run a schedule first before injecting an interrupt!", "info");
+    return;
+  }
+  const type = document.getElementById("interruptTypeSelect")?.value || "io";
+  const presets = {
+    io: { name: "⚡ Kernel I/O Interrupt", burst: 2, priority: 1, cpu_percent: 9.0, memory_mb: 64 },
+    render: { name: "🎬 Emergency Render Spike", burst: 7, priority: 2, cpu_percent: 16.0, memory_mb: 1200 },
+    miner: { name: "🚨 Rogue Wasm Crypto-Miner", burst: 12, priority: 1, cpu_percent: 25.0, memory_mb: 48 }
+  };
+  const interruptTask = presets[type] || presets.io;
+  const currentTime = state.simulation.currentTime || 0;
+  const alg = document.getElementById("algorithmSelect")?.value || "ai";
+  const tq = parseInt(document.getElementById("timeQuantum")?.value) || 2;
+  const numCores = parseInt(document.getElementById("cpuCoresSelect")?.value) || 1;
+  const powerMode = document.getElementById("powerModeSelect")?.value || "balanced";
+  const currentApi = getApiBase();
+
+  try {
+    const res = await fetch(`${currentApi}/schedule/interrupt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        current_time: currentTime,
+        algorithm: alg,
+        time_quantum: tq,
+        num_cores: numCores,
+        power_mode: powerMode,
+        current_schedule: state.currentSchedule,
+        interrupt_task: interruptTask
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Interrupt injection failed");
+
+    state.currentSchedule = data;
+    state.simulation.maxTime = data.total_time || state.simulation.maxTime;
+    renderGanttAndResults(data);
+    updateSimulationView();
+    audio.playAnomalyAlert();
+    showToast(`⚡ Injected "${interruptTask.name}" at T=${currentTime}s — live timeline rescheduled!`, "error");
+  } catch (err) {
+    showToast(`Interrupt error: ${err.message}`, "error");
+  }
+}
+
+// 4. Real Windows OS Priority Tuner & Viva Focus Mode
+async function tuneSystemProcessPriority(pid, priorityClass) {
+  const currentApi = getApiBase();
+  try {
+    const res = await fetch(`${currentApi}/system/tune`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pid, priority_class: priorityClass, action: "set_priority" })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to tune process priority");
+    showToast(`✅ ${data.message}`, "success");
+  } catch (err) {
+    showToast(`⚠️ ${err.message}`, "error");
+    await fetchSystemProcesses();
+  }
+}
+
+async function setSystemProcessAffinity(pid, affinityPreset) {
+  const currentApi = getApiBase();
+  try {
+    const res = await fetch(`${currentApi}/system/tune`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pid, affinity_preset: affinityPreset, action: "set_affinity" })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to set CPU core affinity");
+    showToast(`🔧 ${data.message}`, "success");
+  } catch (err) {
+    showToast(`⚠️ ${err.message}`, "error");
+    await fetchSystemProcesses();
+  }
+}
+
+async function toggleSystemProcessSuspend(pid, isCurrentlyStopped) {
+  const currentApi = getApiBase();
+  const action = isCurrentlyStopped ? "resume" : "suspend";
+  try {
+    const res = await fetch(`${currentApi}/system/tune`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pid, action })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Failed to ${action} process`);
+    showToast(data.message, "success");
+    await fetchSystemProcesses();
+  } catch (err) {
+    showToast(`⚠️ ${err.message}`, "error");
+  }
+}
+
+async function triggerVivaFocusMode() {
+  const btn = document.getElementById("btnVivaFocusMode");
+  const currentApi = getApiBase();
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Optimizing...";
+  }
+  try {
+    const res = await fetch(`${currentApi}/system/tune`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "focus_mode" })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Focus mode failed");
+    showToast(`🎯 ${data.message}`, "success");
+    await fetchSystemProcesses();
+  } catch (err) {
+    showToast(`Focus mode notice: ${err.message}`, "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🎯 Viva Focus Mode";
+    }
+  }
+}
+
+// 5. 1-Click Printable Academic Evaluation Report (PDF via Print Window)
+function exportEvaluationReportPdf() {
+  if (!state.currentSchedule) {
+    showToast("Run a schedule first to generate the Academic Evaluation Report!", "info");
+    return;
+  }
+  const s = state.currentSchedule;
+  const em = s.energy_metrics || {};
+  const sec = (s.security && s.security.summary) || {};
+  const xaiStats = s.ai_model_stats || state.lastXaiMetrics || {};
+  const comp = state.lastComparison || null;
+
+  const taskRows = (s.tasks || []).map(t => `
+    <tr>
+      <td><strong>${escapeHtml(t.name)}</strong></td>
+      <td>${t.arrival}</td>
+      <td>${t.burst}</td>
+      <td>${t.priority}</td>
+      <td>${t.start_time}</td>
+      <td>${t.completion_time}</td>
+      <td><strong>${t.turnaround_time}</strong></td>
+      <td><strong>${t.waiting_time}</strong></td>
+      <td>${t.response_time}</td>
+    </tr>
+  `).join("");
+
+  const totalT = s.total_time || 1;
+  const ganttHtml = (s.gantt || []).map(g => {
+    const w = Math.max(4, ((g.end - g.start) / totalT) * 100);
+    return `<div style="width:${w}%; background:${g.color || '#3B82F6'}; color:#fff; padding:8px 4px; font-size:11px; font-weight:600; text-align:center; border-right:1px solid #fff; overflow:hidden; white-space:nowrap;">${escapeHtml(g.task)} (${g.start}-${g.end}s)</div>`;
+  }).join("");
+
+  const compHtml = comp && comp.comparison ? `
+    <h2>4. Algorithm Benchmark Comparison</h2>
+    <p><strong>Optimal Winner:</strong> ${escapeHtml(comp.best_algorithm.name)} — ${escapeHtml(comp.best_algorithm.reason)}</p>
+    <table>
+      <thead><tr><th>Algorithm</th><th>Avg WT</th><th>Avg TAT</th><th>CPU Util</th><th>Makespan</th><th>Ctx Switches</th><th>Energy (J)</th></tr></thead>
+      <tbody>
+        ${Object.entries(comp.comparison).map(([alg, st]) => `
+          <tr>
+            <td><strong>${escapeHtml(alg)}</strong></td>
+            <td>${st.avg_waiting_time}s</td>
+            <td>${st.avg_turnaround_time}s</td>
+            <td>${st.cpu_utilization}%</td>
+            <td>${st.total_time}s</td>
+            <td>${st.context_switches ?? 0}</td>
+            <td>${st.energy_joules ?? 0} J</td>
+          </tr>
+        `).join("")}
+      </tbody>
+    </table>
+  ` : "";
+
+  const reportHtml = `<!DOCTYPE html>
+  <html><head><meta charset="utf-8"><title>AI Process Scheduler - Evaluation Report</title>
+  <style>
+    body { font-family: 'Segoe UI', Arial, sans-serif; color: #1e293b; margin: 32px; line-height: 1.5; }
+    h1 { color: #1e3a8a; border-bottom: 2px solid #3b82f6; padding-bottom: 8px; margin-bottom: 4px; }
+    h2 { color: #0f172a; margin-top: 24px; font-size: 16px; border-left: 4px solid #3b82f6; padding-left: 8px; }
+    .meta { color: #64748b; font-size: 13px; margin-bottom: 20px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0; }
+    .kpi { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 14px; background: #f8fafc; }
+    .kpi small { color: #64748b; display: block; font-size: 11px; text-transform: uppercase; }
+    .kpi strong { font-size: 18px; color: #0f172a; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
+    th, td { border: 1px solid #cbd5e1; padding: 7px 10px; text-align: left; }
+    th { background: #f1f5f9; font-weight: 700; }
+    .gantt { display: flex; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; margin-top: 10px; }
+    @media print { body { margin: 16px; } }
+  </style></head><body>
+  <h1>AI Process Scheduler — Academic Evaluation Report</h1>
+  <div class="meta">Author: <strong>Muhammad Asif</strong> &bull; Algorithm: <strong>${escapeHtml(s.algorithm)}</strong> &bull; Generated: ${new Date().toLocaleString()}</div>
+
+  <div class="kpi-grid">
+    <div class="kpi"><small>Avg Waiting Time</small><strong>${s.avg_waiting_time}s</strong></div>
+    <div class="kpi"><small>Avg Turnaround Time</small><strong>${s.avg_turnaround_time}s</strong></div>
+    <div class="kpi"><small>CPU Utilization</small><strong>${s.cpu_utilization}%</strong></div>
+    <div class="kpi"><small>Energy (DVFS)</small><strong>${em.total_energy_joules ?? 0} J (${em.energy_saved_pct ?? 0}% saved)</strong></div>
+  </div>
+
+  <h2>1. Gantt Chart Execution Timeline</h2>
+  <div class="gantt">${ganttHtml}</div>
+
+  <h2>2. Per-Process Metrics (TAT = CT − AT, WT = TAT − BT)</h2>
+  <table>
+    <thead><tr><th>Process</th><th>AT</th><th>BT</th><th>Priority</th><th>Start</th><th>CT</th><th>TAT</th><th>WT</th><th>RT</th></tr></thead>
+    <tbody>${taskRows}</tbody>
+  </table>
+
+  <h2>3. AI Model, Diagnostics & Security Audit</h2>
+  <p><strong>ML Predictor:</strong> ${escapeHtml(xaiStats.model_type || "RandomForestRegressor")} &bull; <strong>R²:</strong> ${xaiStats.r2_score ?? "N/A"} &bull; <strong>MAE:</strong> ±${xaiStats.mae ?? "N/A"}s</p>
+  <p><strong>Context Switches:</strong> ${s.context_switches ?? 0} &bull; <strong>Security Status:</strong> ${escapeHtml(sec.system_status || "SECURE")} (${sec.threats_detected ?? 0} threat(s))</p>
+
+  ${compHtml}
+  <script>window.onload = () => { setTimeout(() => window.print(), 300); };</script>
+  </body></html>`;
+
+  const win = window.open("", "_blank");
+  if (win) {
+    win.document.open();
+    win.document.write(reportHtml);
+    win.document.close();
+    showToast("📄 Evaluation Report opened! Choose 'Save as PDF' in print dialog.", "success");
+  } else {
+    // Fallback download as HTML file if popups blocked
+    const blob = new Blob([reportHtml], { type: "text/html" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ai-scheduler-report-${Date.now()}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("📄 Report downloaded as printable HTML!", "success");
+  }
+}
+
+
+
+// ============================================================================
+// REAL-TIME OS TELEMETRY, 5-STATE LIFECYCLE, DEADLOCKS, GRAND PRIX, RL & TREE
+// ============================================================================
+
+async function fetchLiveHardwareTelemetry() {
+  try {
+    const res = await fetch(`${getApiBase()}/system/telemetry`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const hw = data.telemetry;
+    if (!hw) return;
+
+    const cpuChip = document.getElementById("hwCpuLoadChip");
+    const freqChip = document.getElementById("hwFreqChip");
+    const powerChip = document.getElementById("hwPowerChip");
+    const ioChip = document.getElementById("hwDiskNetChip");
+    const thermChip = document.getElementById("hwThermalChip");
+    const barsWrap = document.getElementById("hwPerCoreBars");
+
+    if (cpuChip) cpuChip.textContent = `CPU: ${hw.cpu_total_percent}% (${hw.logical_cores}C)`;
+    if (freqChip) freqChip.textContent = hw.cpu_freq_mhz ? `Freq: ${hw.cpu_freq_mhz} MHz` : `Cores: ${hw.physical_cores}P/${hw.logical_cores}L`;
+    if (powerChip) {
+      const bat = hw.battery || {};
+      powerChip.textContent = bat.available
+        ? `${bat.plugged_in ? "🔌" : "🔋"} ${bat.percent}% (${hw.recommended_power_mode.toUpperCase()})`
+        : `🔌 AC Power (${hw.recommended_power_mode.toUpperCase()})`;
+    }
+    if (ioChip) ioChip.textContent = `Disk: ${hw.disk_read_kbps}R/${hw.disk_write_kbps}W · Net: ${hw.net_rx_kbps}↓/${hw.net_tx_kbps}↑ KB/s`;
+    if (thermChip) thermChip.textContent = `Thermal Est: ${hw.thermal_est_c}°C`;
+
+    if (barsWrap && Array.isArray(hw.per_core_cpu)) {
+      barsWrap.innerHTML = hw.per_core_cpu.map((pct, i) => {
+        const h = Math.max(4, Math.min(22, Math.round((pct / 100) * 22)));
+        return `<div class="hw-core-bar ${pct >= 65 ? "hot" : ""}" style="height:${h}px;" title="Core ${i}: ${pct}%"></div>`;
+      }).join("");
+    }
+  } catch (e) {}
+}
+
+async function sampleLiveOsTasks() {
+  const currentApi = getApiBase();
+  state.liveSampleOffset = (state.liveSampleOffset + 4) % 24;
+  try {
+    const res = await fetch(`${currentApi}/system-processes?limit=8&offset=${state.liveSampleOffset}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to sample OS processes");
+    const tasks = data.suggested_tasks || [];
+    if (tasks.length === 0) {
+      showToast("No active OS processes returned.", "info");
+      return;
+    }
+    state.tasks = tasks;
+    renderTaskTable();
+    renderCandlesticks(state.tasks);
+    showToast(`Loaded ${tasks.length} live running OS processes (zero dummy data)!`, "success");
+  } catch (err) {
+    showToast(`Live OS sample error: ${err.message}`, "error");
+  }
+}
+
+function updateFiveStatePipeline(t) {
+  const sched = state.currentSchedule;
+  if (!sched) return;
+
+  const newEl = document.getElementById("stNewCount");
+  const readyEl = document.getElementById("stReadyCount");
+  const runEl = document.getElementById("stRunningName");
+  const waitEl = document.getElementById("stWaitCount");
+  const termEl = document.getElementById("stTermCount");
+  if (!newEl || !readyEl || !runEl || !waitEl || !termEl) return;
+
+  const trace = sched.five_state_trace;
+  if (Array.isArray(trace) && trace.length > 0) {
+    const frame = trace.find(f => f.time === t) || trace[trace.length - 1];
+    newEl.textContent = `${frame.new.length}`;
+    readyEl.textContent = `${frame.ready.length}`;
+    runEl.textContent = frame.running || "IDLE";
+    waitEl.textContent = `${frame.waiting_io.length}`;
+    termEl.textContent = `${frame.terminated.length}`;
+    return;
+  }
+
+  const tasks = sched.tasks || [];
+  const gantt = sched.gantt || [];
+  const active = gantt.find(g => t >= g.start && t < g.end && g.task !== "IDLE" && g.task !== "CS");
+  const newCnt = tasks.filter(x => x.arrival > t).length;
+  const termCnt = tasks.filter(x => x.completion_time <= t).length;
+  const readyCnt = tasks.filter(x => x.arrival <= t && x.completion_time > t && (!active || x.name !== active.task)).length;
+
+  newEl.textContent = `${newCnt}`;
+  readyEl.textContent = `${readyCnt}`;
+  runEl.textContent = active ? active.task : "IDLE";
+  waitEl.textContent = "0";
+  termEl.textContent = `${termCnt}`;
+}
+
+function renderDeadlockGraph(report) {
+  const box = document.getElementById("deadlockGraphContainer");
+  const statusEl = document.getElementById("deadlockStatusText");
+  if (!box || !report) return;
+
+  const nodes = report.nodes || [];
+  const edges = report.edges || [];
+  const invs = report.priority_inversions || [];
+
+  if (statusEl) {
+    if (report.has_deadlock) {
+      statusEl.innerHTML = `<span style="color:#f43f5e; font-weight:700;">🚨 DEADLOCK CYCLE DETECTED:</span> ${escapeHtml((report.cycles[0] || []).join(" → "))}`;
+    } else if (invs.length > 0) {
+      statusEl.innerHTML = `<span style="color:#f59e0b; font-weight:700;">⚠️ Priority Inversion Detected (${invs.length})</span>`;
+    } else if (report.actions_taken && report.actions_taken.length > 0) {
+      statusEl.innerHTML = `<span style="color:#10b981; font-weight:700;">✅ Resolved:</span> ${escapeHtml(report.actions_taken[0])}`;
+    } else {
+      statusEl.textContent = `✅ Safe State — ${nodes.length} process(es), ${edges.length} resource dependency edge(s), 0 deadlock cycles.`;
+    }
+  }
+
+  if (nodes.length === 0) {
+    box.innerHTML = `<span class="text-muted">No processes to inspect.</span>`;
+    return;
+  }
+
+  const W = Math.max(540, nodes.length * 135);
+  const H = 130;
+  const pos = {};
+  const nodesSvg = nodes.map((n, i) => {
+    const x = 68 + i * Math.floor((W - 136) / Math.max(1, nodes.length - 1));
+    const y = 62;
+    pos[n.id] = { x, y };
+    const fill = n.in_cycle ? "rgba(244,63,94,0.25)" : (n.resource_hold ? "rgba(56,189,248,0.18)" : "rgba(30,41,59,0.85)");
+    const stroke = n.in_cycle ? "#f43f5e" : (n.resource_hold ? "#38bdf8" : "#64748b");
+    const shortName = n.id.length > 15 ? n.id.slice(0, 14) + "…" : n.id;
+    const sub = n.resource_hold ? `Hold:${n.resource_hold}` : `P${n.priority}`;
+    return `
+      <g>
+        <rect x="${x - 54}" y="${y - 24}" width="108" height="48" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="2" />
+        <text x="${x}" y="${y - 4}" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="700">${escapeHtml(shortName)}</text>
+        <text x="${x}" y="${y + 13}" text-anchor="middle" fill="#94a3b8" font-size="9">${escapeHtml(sub)}</text>
+      </g>
+    `;
+  }).join("");
+
+  const edgesSvg = edges.map(e => {
+    const a = pos[e.from];
+    const b = pos[e.to];
+    if (!a || !b) return "";
+    const midX = (a.x + b.x) / 2;
+    const ctrlY = a.x < b.x ? 16 : 114;
+    return `
+      <g>
+        <path d="M ${a.x} ${a.y - 24} Q ${midX} ${ctrlY} ${b.x} ${b.y - 24}" fill="none" stroke="#f59e0b" stroke-width="2" marker-end="url(#dlArrow)" />
+        <text x="${midX}" y="${ctrlY + (a.x < b.x ? 10 : -4)}" text-anchor="middle" fill="#fbbf24" font-size="9">${escapeHtml(e.resource)}</text>
+      </g>
+    `;
+  }).join("");
+
+  box.innerHTML = `
+    <svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}">
+      <defs>
+        <marker id="dlArrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+          <path d="M0,0 L0,6 L7,3 z" fill="#f59e0b" />
+        </marker>
+      </defs>
+      ${edgesSvg}
+      ${nodesSvg}
+    </svg>
+  `;
+}
+
+async function resolveDeadlockAndRerun() {
+  if (!state.tasks.length) return;
+  try {
+    const res = await fetch(`${getApiBase()}/schedule/deadlocks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tasks: state.tasks, auto_resolve: true })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Deadlock resolution failed");
+    renderDeadlockGraph(data);
+    if (data.resolved_tasks) {
+      state.tasks = data.resolved_tasks;
+      renderTaskTable();
+    }
+    showToast(data.actions_taken?.length ? data.actions_taken[0] : "No active deadlock cycle found.", "success");
+  } catch (err) {
+    showToast(`Deadlock check error: ${err.message}`, "error");
+  }
+}
+
+async function runWhatIfCounterfactual() {
+  if (!state.currentSchedule) {
+    showToast("Run a schedule first before Time-Travel What-If comparison.", "info");
+    return;
+  }
+  const rewindTime = parseInt(document.getElementById("whatIfSlider")?.value || "0");
+  const altAlg = document.getElementById("whatIfAltAlg")?.value || "ai";
+  const timeQuantum = parseInt(document.getElementById("timeQuantum")?.value || "2");
+  const numCores = parseInt(document.getElementById("cpuCoresSelect")?.value || "1");
+  const powerMode = document.getElementById("powerModeSelect")?.value || "balanced";
+  const outBox = document.getElementById("whatIfResultBox");
+  if (outBox) outBox.textContent = "Simulating counterfactual branch...";
+
+  try {
+    const res = await fetch(`${getApiBase()}/schedule/whatif`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        current_schedule: state.currentSchedule,
+        rewind_time: rewindTime,
+        alt_algorithm: altAlg,
+        time_quantum: timeQuantum,
+        num_cores: numCores,
+        power_mode: powerMode
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "What-If failed");
+    if (outBox) {
+      const ghostBars = (data.ghost_gantt || []).map(g =>
+        `<span style="display:inline-block; padding:2px 6px; margin:2px; border-radius:5px; font-size:10px; background:${g.color}; color:#fff; opacity:${g.is_forked ? 1 : 0.65};">${escapeHtml(g.task)} (${g.start}-${g.end}s)</span>`
+      ).join("");
+      outBox.innerHTML = `
+        <div><strong>${escapeHtml(data.summary)}</strong></div>
+        <div style="margin-top:4px;">Original Avg WT: <strong>${data.original_avg_wt}s</strong> → Forked (${altAlg.toUpperCase()}): <strong style="color:var(--neon-green);">${data.forked_avg_wt}s</strong></div>
+        <div style="margin-top:6px;">${ghostBars}</div>
+      `;
+    }
+    showToast(data.summary, "success");
+  } catch (err) {
+    if (outBox) outBox.textContent = `Error: ${err.message}`;
+  }
+}
+
+let grandPrixTimer = null;
+async function startAlgorithmGrandPrix() {
+  if (!state.tasks.length) {
+    showToast("Add or sync live OS tasks first!", "info");
+    return;
+  }
+  const container = document.getElementById("grandPrixLanes");
+  const clockEl = document.getElementById("raceClockLabel");
+  if (grandPrixTimer) clearInterval(grandPrixTimer);
+
+  try {
+    const res = await fetch(`${getApiBase()}/compare/race`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tasks: state.tasks,
+        time_quantum: parseInt(document.getElementById("timeQuantum")?.value || "2"),
+        power_mode: document.getElementById("powerModeSelect")?.value || "balanced"
+      })
+    });
+    const race = await res.json();
+    if (!res.ok) throw new Error(race.error || "Race failed");
+
+    const frames = race.frames || [];
+    const winnerKey = race.podium && race.podium[0] ? race.podium[0].key : null;
+    let idx = 0;
+
+    const renderFrame = (frame) => {
+      if (clockEl) clockEl.textContent = `T = ${frame.time}s / ${race.max_time}s`;
+      container.innerHTML = Object.entries(frame.lanes).map(([k, lane]) => {
+        const isWin = lane.finished && k === winnerKey;
+        const activeTxt = lane.active_task ? `Running: ${escapeHtml(lane.active_task.name)}` : (lane.finished ? "🏁 FINISHED!" : "Idle");
+        return `
+          <div class="race-lane ${isWin ? "winner" : ""}">
+            <div class="race-lane-header">
+              <strong>${escapeHtml(lane.label)} ${isWin ? "🏆" : ""}</strong>
+              <span>${activeTxt} · Done: ${lane.completed}/${race.total_tasks} · Ready: ${lane.ready}</span>
+            </div>
+            <div class="race-track">
+              <div class="race-fill" style="width:${lane.progress_pct}%;"></div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    };
+
+    if (frames.length > 0) renderFrame(frames[0]);
+    grandPrixTimer = setInterval(() => {
+      idx++;
+      if (idx >= frames.length) {
+        clearInterval(grandPrixTimer);
+        if (race.podium && race.podium[0]) {
+          showToast(`🏆 Grand Prix Winner: ${race.podium[0].label} (${race.podium[0].avg_waiting_time}s Avg WT)!`, "success");
+        }
+        return;
+      }
+      renderFrame(frames[idx]);
+    }, 320);
+  } catch (err) {
+    showToast(`Grand Prix error: ${err.message}`, "error");
+  }
+}
+
+async function trainRlPolicyAgent() {
+  const btn = document.getElementById("btnTrainRlAgent");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Training 120 Ep..."; }
+  try {
+    const res = await fetch(`${getApiBase()}/rl/train`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tasks: state.tasks.length ? state.tasks : null, episodes: 120 })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "RL training failed");
+    renderRlLearningCurve(data);
+    showToast(`🧬 RL Policy trained (${data.episodes} episodes): ${data.improvement_vs_fcfs_pct}% better than FCFS!`, "success");
+  } catch (err) {
+    showToast(`RL Training error: ${err.message}`, "error");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🧬 Train RL Policy (120 Ep)"; }
+  }
+}
+
+function renderRlLearningCurve(report) {
+  const box = document.getElementById("rlCurveContainer");
+  const sub = document.getElementById("rlWeightsSubtitle");
+  const badge = document.getElementById("rlImprovementBadge");
+  if (!box) return;
+
+  const w = report.learned_weights || {};
+  if (sub) {
+    sub.textContent = `Learned Weights → Burst:${w.w_burst} | Priority:${w.w_priority} | WaitAge:${w.w_wait_age} | I/O Bonus:${w.w_io_bonus}`;
+  }
+  if (badge) {
+    badge.textContent = `+${report.improvement_vs_fcfs_pct || 0}% vs FCFS (${report.total_episodes} Ep)`;
+  }
+
+  const pts = report.learning_curve || [];
+  if (pts.length < 2) return;
+
+  const W = 560, H = 140, pad = 22;
+  const rewards = pts.map(p => p.reward);
+  const minR = Math.min(...rewards);
+  const maxR = Math.max(...rewards);
+  const span = Math.max(0.01, maxR - minR);
+
+  const polyPts = pts.map((p, i) => {
+    const x = pad + (i / (pts.length - 1)) * (W - pad * 2);
+    const y = H - pad - ((p.reward - minR) / span) * (H - pad * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(" ");
+
+  box.innerHTML = `
+    <svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}">
+      <polyline fill="none" stroke="#10b981" stroke-width="2.5" points="${polyPts}" />
+      <text x="${pad}" y="14" fill="#94a3b8" font-size="10">RL Policy Episodic Reward Convergence (FCFS WT: ${report.fcfs_avg_waiting_time}s → RL WT: ${report.rl_avg_waiting_time}s)</text>
+    </svg>
+  `;
+}
+
+async function fetchAndRenderProcessTree() {
+  const container = document.getElementById("liveProcessTreeContainer");
+  if (!container) return;
+  try {
+    const res = await fetch(`${getApiBase()}/system/tree?limit=12`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Tree error");
+    const tree = data.tree || [];
+    if (tree.length === 0) {
+      container.innerHTML = `<span class="text-muted">No process trees available.</span>`;
+      return;
+    }
+    container.innerHTML = tree.map(node => {
+      const childrenHtml = (node.children || []).slice(0, 6).map(ch =>
+        `<div>↳ <code>${ch.pid}</code> <strong>${escapeHtml(ch.name)}</strong> (${ch.cpu_percent}% CPU · ${ch.memory_mb} MB)</div>`
+      ).join("");
+      return `
+        <div class="proc-tree-node">
+          <div class="proc-tree-header">
+            <div>
+              <strong>${escapeHtml(node.name)}</strong> <code>PID ${node.pid}</code>
+              <span class="badge">${node.group_count} proc(s)</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <small>${node.group_cpu_percent}% CPU · ${node.group_memory_mb} MB</small>
+              <button class="btn btn-xs btn-warning btn-tree-quarantine" data-pid="${node.pid}" data-name="${escapeHtml(node.name)}">🛡️ Quarantine Tree</button>
+            </div>
+          </div>
+          ${childrenHtml ? `<div class="proc-tree-children">${childrenHtml}</div>` : ""}
+        </div>
+      `;
+    }).join("");
+
+    container.querySelectorAll(".btn-tree-quarantine").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const pid = btn.dataset.pid;
+        const name = btn.dataset.name;
+        const r = await fetch(`${getApiBase()}/security/quarantine`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pid: parseInt(pid), name, action: "quarantine", include_tree: true })
+        });
+        const d = await r.json();
+        showToast(r.ok ? d.message : (d.error || "Blocked"), r.ok ? "success" : "error");
+        fetchAndRenderProcessTree();
+      });
+    });
+  } catch (err) {
+    container.innerHTML = `<span class="text-muted">Process tree unavailable: ${escapeHtml(err.message)}</span>`;
+  }
+}
+
+async function throttleSystemProcessCpu(pid) {
+  try {
+    const res = await fetch(`${getApiBase()}/system/throttle`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pid: parseInt(pid), target_cpu_pct: 25, duration_sec: 6.0 })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Throttle blocked");
+    showToast(`⚡ ${data.message}`, "success");
+    fetchSystemProcesses();
+  } catch (err) {
+    showToast(`Throttle notice: ${err.message}`, "error");
+  }
+}
+
+
+// ============================================================================
+// CLOSED-LOOP AUTONOMOUS OS AUTOPILOT, REAL RAM TRIMMER & STRESS DEMO SPAWNER
+// ============================================================================
+let isAutopilotRunning = false;
+
+function getAutopilotConfigPayload() {
+  return {
+    mode: document.getElementById("autopilotModeSelect")?.value || "dry_run",
+    focus_app: document.getElementById("autopilotFocusInput")?.value?.trim() || "",
+    cpu_hog_threshold: parseFloat(document.getElementById("autopilotCpuThreshold")?.value || "30"),
+    threat_threshold: parseFloat(document.getElementById("autopilotThreatThreshold")?.value || "70"),
+    auto_battery_eco: true,
+  };
+}
+
+function renderAutopilotStatus(ap) {
+  if (!ap) return;
+  isAutopilotRunning = Boolean(ap.running);
+
+  const btnToggle = document.getElementById("btnAutopilotToggle");
+  const badge = document.getElementById("autopilotStateBadge");
+  const managedEl = document.getElementById("autopilotManagedCount");
+  const cycleEl = document.getElementById("autopilotCycleInfo");
+  const logBox = document.getElementById("autopilotAuditLog");
+
+  if (btnToggle) {
+    btnToggle.textContent = isAutopilotRunning ? "⏹ Stop Autopilot" : "▶ Start Autopilot";
+    btnToggle.className = isAutopilotRunning ? "btn btn-danger btn-sm" : "btn btn-primary btn-sm";
+  }
+  if (badge) {
+    const modeLabel = ap.mode === "enforce" ? "LIVE ENFORCE" : "DRY-RUN AUDIT";
+    badge.textContent = `${isAutopilotRunning ? "🟢 RUNNING" : "⏸ Stopped"} · ${modeLabel}`;
+  }
+  if (managedEl) managedEl.textContent = `${ap.managed_pids_count || 0}`;
+  if (cycleEl) cycleEl.textContent = `Cycles: ${ap.cycles || 0} · Managed PIDs: ${ap.managed_pids_count || 0}`;
+
+  if (logBox) {
+    const logs = ap.audit_log || [];
+    if (logs.length === 0) {
+      logBox.innerHTML = `<span class="text-muted">No interventions needed yet — host OS thresholds are healthy.</span>`;
+    } else {
+      logBox.innerHTML = logs.slice(0, 15).map(item => {
+        const cls = item.rule.includes("Quarantine") ? "quarantine" : (item.applied ? "enforced" : "");
+        const tag = item.applied ? "✅ ENFORCED" : "👁️ AUDIT";
+        const ts = item.timestamp ? new Date(item.timestamp).toLocaleTimeString() : "";
+        return `
+          <div class="audit-entry ${cls}">
+            <div>
+              <strong>[${escapeHtml(item.rule)}]</strong> ${escapeHtml(item.name)} <code>PID ${item.pid}</code>
+              <div class="text-muted">${escapeHtml(item.action)} — ${escapeHtml(item.reason)}</div>
+            </div>
+            <div style="text-align:right; white-space:nowrap;">
+              <span class="badge">${tag}</span>
+              <div class="text-muted" style="font-size:10px;">${ts}</div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+  }
+}
+
+async function fetchAutopilotStatus() {
+  try {
+    const res = await fetch(`${getApiBase()}/autopilot/status`);
+    if (!res.ok) return;
+    const data = await res.json();
+    renderAutopilotStatus(data.autopilot);
+  } catch (e) {}
+}
+
+async function toggleAutopilotGovernor() {
+  try {
+    const endpoint = isAutopilotRunning ? "/autopilot/stop" : "/autopilot/start";
+    const res = await fetch(`${getApiBase()}${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: isAutopilotRunning ? "{}" : JSON.stringify(getAutopilotConfigPayload()),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Autopilot toggle failed");
+    renderAutopilotStatus(data.autopilot);
+    showToast(
+      data.autopilot.running
+        ? `🤖 Autonomous OS Autopilot started (${data.autopilot.mode.toUpperCase()})!`
+        : "⏸ Autonomous OS Autopilot stopped.",
+      "success"
+    );
+  } catch (err) {
+    showToast(`Autopilot error: ${err.message}`, "error");
+  }
+}
+
+async function stepAutopilotGovernor() {
+  try {
+    const res = await fetch(`${getApiBase()}/autopilot/step`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(getAutopilotConfigPayload()),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Autopilot step failed");
+    renderAutopilotStatus(data.autopilot);
+    const cnt = data.cycle_result?.actions_evaluated ?? 0;
+    showToast(`Autopilot cycle #${data.cycle_result?.cycle} evaluated (${cnt} action(s)).`, "success");
+  } catch (err) {
+    showToast(`Autopilot step error: ${err.message}`, "error");
+  }
+}
+
+async function rollbackAutopilotChanges() {
+  try {
+    const res = await fetch(`${getApiBase()}/autopilot/rollback`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Rollback failed");
+    renderAutopilotStatus(data.autopilot);
+    showToast(`↩️ ${data.message}`, "success");
+    fetchSystemProcesses();
+  } catch (err) {
+    showToast(`Rollback error: ${err.message}`, "error");
+  }
+}
+
+async function trimRealWindowsRam() {
+  const btn = document.getElementById("btnTrimWindowsRam");
+  const lbl = document.getElementById("ramTrimResultLabel");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Trimming RAM..."; }
+  try {
+    const res = await fetch(`${getApiBase()}/system/trim-ram`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ min_ram_mb: 100, limit: 12 }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Trim failed");
+    if (lbl) lbl.textContent = `✅ Reclaimed ${data.total_reclaimed_mb} MB across ${data.trimmed_count} app(s)`;
+    showToast(`🧹 ${data.message}`, "success");
+    fetchLiveHardwareTelemetry();
+  } catch (err) {
+    if (lbl) lbl.textContent = `Error: ${err.message}`;
+    showToast(`RAM trim error: ${err.message}`, "error");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🧹 Trim Real Windows RAM"; }
+  }
+}
+
+async function fetchStressWorkers() {
+  try {
+    const res = await fetch(`${getApiBase()}/stress/workers`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const el = document.getElementById("stressWorkerCount");
+    if (el) el.textContent = `${data.count || 0}`;
+  } catch (e) {}
+}
+
+async function spawnLiveStressWorker() {
+  const profile = document.getElementById("stressProfileSelect")?.value || "cpu_hog";
+  try {
+    const res = await fetch(`${getApiBase()}/stress/spawn`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile, duration_sec: 25 }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Spawn failed");
+    fetchStressWorkers();
+    fetchSystemProcesses();
+    showToast(`🧪 Spawned real OS worker '${data.worker.label}' (PID ${data.worker.pid}, auto-exits in 25s).`, "success");
+  } catch (err) {
+    showToast(`Worker spawn error: ${err.message}`, "error");
+  }
+}
+
+async function stopLiveStressWorkers() {
+  try {
+    const res = await fetch(`${getApiBase()}/stress/stop`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Stop failed");
+    fetchStressWorkers();
+    showToast(`⏹ Stopped ${data.stopped_count} live OS stress worker(s).`, "info");
+  } catch (err) {
+    showToast(`Stop worker error: ${err.message}`, "error");
   }
 }
