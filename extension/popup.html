@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="foundry">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#0B1220">
+  <meta name="theme-color" content="#16110e">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -97,7 +97,15 @@
         <div class="settings-section">
           <label class="settings-label">Color Theme Combination</label>
           <div class="theme-palette-grid" id="themePaletteGrid">
-            <button type="button" class="theme-swatch-btn active" data-theme-choice="dark">
+            <button type="button" class="theme-swatch-btn active" data-theme-choice="foundry">
+              <span class="swatch-preview" style="--sw-primary:#ff6a3d; --sw-accent:#c8f23a;"></span>
+              <span class="swatch-name">Foundry Ember</span>
+            </button>
+            <button type="button" class="theme-swatch-btn" data-theme-choice="foundry-light">
+              <span class="swatch-preview" style="--sw-primary:#ff5a2c; --sw-accent:#7bb200;"></span>
+              <span class="swatch-name">Foundry Cream</span>
+            </button>
+            <button type="button" class="theme-swatch-btn" data-theme-choice="dark">
               <span class="swatch-preview" style="--sw-primary:#3B82F6; --sw-accent:#22D3EE;"></span>
               <span class="swatch-name">Deep Navy</span>
             </button>
@@ -309,6 +317,46 @@
                 <span class="hw-chip" id="hwDiskNetChip">I/O: -- KB/s</span>
                 <span class="hw-chip" id="hwThermalChip">Temp Est: --°C</span>
                 <div id="hwPerCoreBars" class="hw-percore-bars"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Foundry 3D Interactive Analytics Deck (3D Terrain + Real-Time 3D Pie) -->
+          <div class="foundry-3d-grid" id="dashboard3dDeck">
+            <div class="card viz-3d-card">
+              <div class="viz-3d-header">
+                <div>
+                  <span class="badge badge-accent">INTERACTIVE 3D TERRAIN</span>
+                  <h3 class="card-title" style="margin-top: 4px;">Waiting-Time Terrain &middot; 3D</h3>
+                </div>
+                <div class="viz-3d-chips" id="dashTerrainAlgChips"></div>
+              </div>
+              <div class="viz-3d-canvas-wrap">
+                <canvas id="dashTerrain3dCanvas" class="viz-3d-canvas"></canvas>
+                <div id="dashTerrain3dTooltip" class="viz-3d-tooltip"></div>
+                <div class="viz-3d-hint">drag to rotate &middot; taller = higher wait</div>
+              </div>
+            </div>
+
+            <div class="card viz-3d-card">
+              <div class="viz-3d-header">
+                <div>
+                  <span class="badge badge-accent"><span class="viz-3d-live-dot"></span>REAL-TIME 3D PIE</span>
+                  <h3 class="card-title" style="margin-top: 4px;" id="dashPie3dTitle">Live CPU &amp; RAM Share</h3>
+                </div>
+                <div class="viz-3d-chips" id="dashPieModeChips">
+                  <button type="button" class="viz-3d-chip active" data-pie-mode="telemetry">Live OS</button>
+                  <button type="button" class="viz-3d-chip" data-pie-mode="tasks">Task Burst</button>
+                  <button type="button" class="viz-3d-chip" data-pie-mode="cores">Per-Core</button>
+                </div>
+              </div>
+              <div class="viz-3d-pie-layout">
+                <div class="viz-3d-canvas-wrap compact">
+                  <canvas id="dashPie3dCanvas" class="viz-3d-canvas"></canvas>
+                  <div id="dashPie3dTooltip" class="viz-3d-tooltip"></div>
+                  <div class="viz-3d-hint">drag to tilt / spin</div>
+                </div>
+                <div class="viz-3d-legend" id="dashPie3dLegend"></div>
               </div>
             </div>
           </div>
@@ -684,6 +732,25 @@
               </div>
             </div>
 
+            <!-- 3D CPU Execution Share Pie Card -->
+            <div class="card viz-3d-card" style="margin-bottom: 16px;">
+              <div class="viz-3d-header">
+                <div>
+                  <span class="badge badge-accent"><span class="viz-3d-live-dot"></span>3D EXECUTION BREAKDOWN</span>
+                  <h3 class="card-title" style="margin-top: 4px;">CPU Share &amp; Overhead &middot; 3D Pie</h3>
+                </div>
+                <span class="text-muted" id="ganttPie3dSubtitle" style="font-size: 11.5px; font-family: var(--font-mono);">Run a schedule to inspect 3D CPU share</span>
+              </div>
+              <div class="viz-3d-pie-layout">
+                <div class="viz-3d-canvas-wrap compact">
+                  <canvas id="ganttPie3dCanvas" class="viz-3d-canvas"></canvas>
+                  <div id="ganttPie3dTooltip" class="viz-3d-tooltip"></div>
+                  <div class="viz-3d-hint">drag to rotate 3D pie</div>
+                </div>
+                <div class="viz-3d-legend" id="ganttPie3dLegend"></div>
+              </div>
+            </div>
+
             <!-- Detailed Execution Metrics Table -->
             <div class="card metrics-card">
               <div class="card-header-bar">
@@ -832,6 +899,27 @@
                 <div id="whatIfResultBox" class="whatif-result-box text-muted">Scrub to any second and fork the remaining queue to compare counterfactual savings.</div>
               </div>
 
+              <div class="card viz-3d-card" style="grid-column: 1 / -1;">
+                <div class="viz-3d-header">
+                  <div>
+                    <span class="badge badge-accent"><span class="viz-3d-live-dot"></span>LIVE TICK-BY-TICK 3D PIE</span>
+                    <h4 class="queue-title" style="margin-top: 4px;">Real-Time 5-State OS Lifecycle &amp; CPU Share (3D)</h4>
+                  </div>
+                  <div class="viz-3d-chips" id="simPieModeChips">
+                    <button type="button" class="viz-3d-chip active" data-sim-pie="states">5-State Split</button>
+                    <button type="button" class="viz-3d-chip" data-sim-pie="cpu">Cumulative CPU</button>
+                  </div>
+                </div>
+                <div class="viz-3d-pie-layout">
+                  <div class="viz-3d-canvas-wrap compact">
+                    <canvas id="simPie3dCanvas" class="viz-3d-canvas"></canvas>
+                    <div id="simPie3dTooltip" class="viz-3d-tooltip"></div>
+                    <div class="viz-3d-hint">morphs live on every tick</div>
+                  </div>
+                  <div class="viz-3d-legend" id="simPie3dLegend"></div>
+                </div>
+              </div>
+
               <div class="card" style="grid-column: 1 / -1;">
                 <div class="card-header-bar">
                   <div>
@@ -890,6 +978,21 @@
               <div class="chart-section" id="comparisonChartSection" style="display: none;">
                 <h4 class="chart-title">Average Waiting Time Comparison (Lower is Better)</h4>
                 <div class="bars-container" id="waitingTimeBars"></div>
+              </div>
+
+              <!-- 3D Benchmark Terrain -->
+              <div class="card viz-3d-card" id="compareTerrain3dCard" style="display: none; margin-top: 14px;">
+                <div class="viz-3d-header">
+                  <div>
+                    <span class="badge badge-accent">3D MULTI-ALGORITHM BENCHMARK</span>
+                    <h4 class="chart-title" style="margin-top: 4px;">Wait / Turnaround / Energy Terrain &middot; 3D</h4>
+                  </div>
+                </div>
+                <div class="viz-3d-canvas-wrap">
+                  <canvas id="compareTerrain3dCanvas" class="viz-3d-canvas"></canvas>
+                  <div id="compareTerrain3dTooltip" class="viz-3d-tooltip"></div>
+                  <div class="viz-3d-hint">drag to inspect 3D bars</div>
+                </div>
               </div>
             </div>
 
@@ -1641,6 +1744,7 @@
     </div>
   </div>
 
+  <script src="charts3d.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

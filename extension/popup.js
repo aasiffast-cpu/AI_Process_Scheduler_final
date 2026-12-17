@@ -326,6 +326,7 @@ function initApp() {
 
   renderTaskTable();
   renderCandlesticks(state.tasks);
+  initFoundry3DVisuals();
   checkBackendHealth();
 
   // Immediately hydrate queue & hardware sensors from real host OS (zero dummy data)
@@ -363,13 +364,15 @@ function showToast(message, type = "info") {
 // THEME & MODE TOGGLE CONTROLLER
 // ==========================================
 const THEME_PRESETS = [
-  { id: "dark",    label: "Deep Navy + Cyan", icon: "🌌", metaColor: "#0B1220" },
-  { id: "aurora",  label: "Midnight Aurora",  icon: "✨", metaColor: "#090D18" },
-  { id: "sunset",  label: "Sunset Ember",     icon: "🌅", metaColor: "#140E16" },
-  { id: "emerald", label: "Emerald Matrix",   icon: "🌿", metaColor: "#071312" },
-  { id: "royal",   label: "Royal Gold",       icon: "👑", metaColor: "#0C101D" },
-  { id: "light",   label: "Daylight Crisp",   icon: "☀️", metaColor: "#F5F7FB" },
-  { id: "sakura",  label: "Sakura Blossom",   icon: "🌸", metaColor: "#FDF7FA" }
+  { id: "foundry",       label: "Foundry Ember",     icon: "🔥", metaColor: "#16110e" },
+  { id: "foundry-light", label: "Foundry Cream",     icon: "🌾", metaColor: "#f3ede2" },
+  { id: "dark",          label: "Deep Navy + Cyan",  icon: "🌌", metaColor: "#0B1220" },
+  { id: "aurora",        label: "Midnight Aurora",   icon: "✨", metaColor: "#090D18" },
+  { id: "sunset",        label: "Sunset Ember",      icon: "🌅", metaColor: "#140E16" },
+  { id: "emerald",       label: "Emerald Matrix",    icon: "🌿", metaColor: "#071312" },
+  { id: "royal",         label: "Royal Gold",        icon: "👑", metaColor: "#0C101D" },
+  { id: "light",         label: "Daylight Crisp",    icon: "☀️", metaColor: "#F5F7FB" },
+  { id: "sakura",        label: "Sakura Blossom",    icon: "🌸", metaColor: "#FDF7FA" }
 ];
 
 function applyThemePreset(themeId) {
@@ -393,12 +396,12 @@ function applyThemePreset(themeId) {
 
 function setupThemeToggle() {
   const btnTheme = document.getElementById("btnThemeToggle");
-  const savedTheme = localStorage.getItem("scheduler_theme") || "dark";
+  const savedTheme = localStorage.getItem("scheduler_theme") || "foundry";
   applyThemePreset(savedTheme);
 
   if (btnTheme) {
     btnTheme.addEventListener("click", () => {
-      const current = document.documentElement.getAttribute("data-theme") || "dark";
+      const current = document.documentElement.getAttribute("data-theme") || "foundry";
       const idx = THEME_PRESETS.findIndex((t) => t.id === current);
       const nextPreset = THEME_PRESETS[(idx + 1) % THEME_PRESETS.length];
       applyThemePreset(nextPreset.id);
@@ -1990,6 +1993,7 @@ function renderTaskTable() {
   });
 
   updateCyberShieldUi();
+  refreshDashboard3dVisuals();
 }
 
 // AI Predict Single Task
@@ -2109,6 +2113,7 @@ async function handleRunSchedule() {
     }
 
     renderGanttAndResults(data);
+  updateGanttPie3d(data);
     renderXaiDecisions(data);
     renderCandlesticks(state.tasks);
     if (data.deadlock_analysis) renderDeadlockGraph(data.deadlock_analysis);
@@ -2441,6 +2446,7 @@ function renderComparisonResults(data) {
   });
 
   chartSection.style.display = "flex";
+  updateCompareTerrain3d(data);
 }
 
 // CPU Simulation Logic
@@ -2542,6 +2548,7 @@ function updateSimulationView() {
   // Update Candlestick Visualizer dynamically with active process!
   updateCandlestickSimulation(t, activeBlock, tasks);
   updateFiveStatePipeline(t);
+  updateSimulationPie3d(t);
 
   const coresContainer = document.getElementById("simCoresContainer");
 
@@ -3941,6 +3948,7 @@ async function handleInjectInterrupt() {
     state.currentSchedule = data;
     state.simulation.maxTime = data.total_time || state.simulation.maxTime;
     renderGanttAndResults(data);
+  updateGanttPie3d(data);
     updateSimulationView();
     audio.playAnomalyAlert();
     showToast(`⚡ Injected "${interruptTask.name}" at T=${currentTime}s — live timeline rescheduled!`, "error");
@@ -4158,6 +4166,8 @@ async function fetchLiveHardwareTelemetry() {
     const data = await res.json();
     const hw = data.telemetry;
     if (!hw) return;
+    state.lastHardwareTelemetry = hw;
+    updateDashboardPie3d();
 
     const cpuChip = document.getElementById("hwCpuLoadChip");
     const freqChip = document.getElementById("hwFreqChip");
@@ -4754,4 +4764,448 @@ async function stopLiveStressWorkers() {
   } catch (err) {
     showToast(`Stop worker error: ${err.message}`, "error");
   }
+}
+
+// ============================================================================
+// FOUNDRY 3D TERRAIN & REAL-TIME 3D PIE VISUALIZATION ENGINE
+// ============================================================================
+const FOUNDRY_PALETTE = [
+  "#ff6a3d", // Ember Orange
+  "#c8f23a", // Electric Lime
+  "#ff4d97", // Neon Magenta
+  "#ffc233", // Warm Amber
+  "#00c4a7", // Teal Mint
+  "#8a5cf6", // Violet
+  "#fb7185", // Coral
+  "#38bdf8"  // Sky
+];
+
+const foundry3d = {
+  dashTerrain: null,
+  dashPie: null,
+  ganttPie: null,
+  simPie: null,
+  compareTerrain: null,
+  selectedAlgIdx: 4, // Default highlight: AI SMART
+  dashPieMode: "telemetry", // "telemetry" | "tasks" | "cores"
+  simPieMode: "states" // "states" | "cpu"
+};
+
+function render3dLegend(containerId, slices) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  const total = slices.reduce((s, x) => s + Math.max(0, Number(x.value) || 0), 0);
+  if (slices.length === 0 || total <= 0) {
+    el.innerHTML = `<div class="text-muted" style="font-size:11px;">Waiting for live values...</div>`;
+    return;
+  }
+  el.innerHTML = slices.map((s) => {
+    const pct = Math.round((s.value / total) * 100);
+    const valStr = s.unit ? `${Number(s.value).toFixed(s.value < 10 && s.value % 1 !== 0 ? 1 : 0)}${s.unit}` : `${pct}%`;
+    return `
+      <div class="viz-3d-legend-item">
+        <div class="viz-3d-legend-left">
+          <span class="viz-3d-legend-swatch" style="background:${s.color};"></span>
+          <span class="viz-3d-legend-name" title="${escapeHtml(s.label)}">${escapeHtml(s.label)}</span>
+        </div>
+        <span class="viz-3d-legend-val">${valStr} (${pct}%)</span>
+      </div>
+    `;
+  }).join("");
+}
+
+function bind3dTooltip(tooltipId, formatter) {
+  const tip = document.getElementById(tooltipId);
+  return (item) => {
+    if (!tip) return;
+    if (!item) {
+      tip.style.display = "none";
+      return;
+    }
+    tip.innerHTML = formatter(item);
+    tip.style.display = "block";
+  };
+}
+
+function computeLocalAlgorithmWaitMatrix(tasks) {
+  const list = (tasks && tasks.length > 0 ? tasks : [
+    { name: "P1", arrival: 0, burst: 6, priority: 2 },
+    { name: "P2", arrival: 1, burst: 3, priority: 1 },
+    { name: "P3", arrival: 2, burst: 8, priority: 3 },
+    { name: "P4", arrival: 3, burst: 4, priority: 2 }
+  ]).slice(0, 8).map((t, idx) => ({
+    name: (t.name || `P${idx + 1}`).slice(0, 14),
+    a: Math.max(0, Number(t.arrival) || 0),
+    b: Math.max(1, Number(t.burst) || 2),
+    p: Math.max(1, Number(t.priority) || 3),
+    x: Boolean(t.quarantined) || /miner|xmrig|coinhive/i.test(t.name || "")
+  }));
+
+  const runNonPreemptive = (scoreFn) => {
+    let t = 0;
+    const done = new Set();
+    const waits = new Array(list.length).fill(0);
+    while (done.size < list.length) {
+      const ready = [];
+      for (let i = 0; i < list.length; i++) {
+        if (!done.has(i) && list[i].a <= t) ready.push(i);
+      }
+      if (ready.length === 0) {
+        t++;
+        continue;
+      }
+      const chosen = ready.reduce((best, cur) => (scoreFn(list[cur], t) < scoreFn(list[best], t) ? cur : best), ready[0]);
+      t += list[chosen].b;
+      waits[chosen] = Math.max(0, t - list[chosen].a - list[chosen].b);
+      done.add(chosen);
+    }
+    return waits;
+  };
+
+  const runRR = (q = 2) => {
+    let t = 0;
+    const rem = list.map((x) => x.b);
+    const fin = new Array(list.length).fill(0);
+    const queue = [];
+    const added = new Set();
+    const enqueue = () => {
+      list.forEach((x, i) => {
+        if (x.a <= t && !added.has(i)) {
+          added.add(i);
+          queue.push(i);
+        }
+      });
+    };
+    enqueue();
+    let doneCount = 0;
+    while (doneCount < list.length) {
+      if (queue.length === 0) {
+        t++;
+        enqueue();
+        continue;
+      }
+      const i = queue.shift();
+      const slice = Math.min(q, rem[i]);
+      t += slice;
+      rem[i] -= slice;
+      enqueue();
+      if (rem[i] > 0) queue.push(i);
+      else {
+        fin[i] = t;
+        doneCount++;
+      }
+    }
+    return list.map((x, i) => Math.max(0, fin[i] - x.a - x.b));
+  };
+
+  const algDefs = [
+    { label: "FCFS", color: FOUNDRY_PALETTE[0], waits: runNonPreemptive((x) => x.a) },
+    { label: "SJF", color: FOUNDRY_PALETTE[3], waits: runNonPreemptive((x) => x.b) },
+    { label: "RR", color: FOUNDRY_PALETTE[1], waits: runRR(2) },
+    { label: "PRIORITY", color: FOUNDRY_PALETTE[2], waits: runNonPreemptive((x) => x.p) },
+    { label: "AI SMART", color: FOUNDRY_PALETTE[4], waits: runNonPreemptive((x, t) => 0.7 * x.b + 1.2 * x.p - 0.3 * (t - x.a) + (x.x ? 80 : 0)) }
+  ];
+
+  return algDefs.map((alg) => ({
+    label: alg.label,
+    color: alg.color,
+    values: list.map((proc, i) => ({
+      label: proc.name,
+      value: alg.waits[i]
+    }))
+  }));
+}
+
+function renderDashTerrainAlgChips(rows) {
+  const wrap = document.getElementById("dashTerrainAlgChips");
+  if (!wrap) return;
+  wrap.innerHTML = rows.map((r, i) => `
+    <button type="button" class="viz-3d-chip ${i === foundry3d.selectedAlgIdx ? "active" : ""}" data-alg-idx="${i}">
+      <span class="viz-3d-chip-dot" style="background:${r.color};"></span>${escapeHtml(r.label)}
+    </button>
+  `).join("");
+  wrap.querySelectorAll(".viz-3d-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      foundry3d.selectedAlgIdx = parseInt(btn.dataset.algIdx, 10) || 0;
+      wrap.querySelectorAll(".viz-3d-chip").forEach((b, bi) => b.classList.toggle("active", bi === foundry3d.selectedAlgIdx));
+      if (foundry3d.dashTerrain) foundry3d.dashTerrain.setSelectedRow(foundry3d.selectedAlgIdx);
+    });
+  });
+}
+
+function updateDashboardTerrain3d() {
+  if (!foundry3d.dashTerrain) return;
+  const rows = computeLocalAlgorithmWaitMatrix(state.tasks);
+  renderDashTerrainAlgChips(rows);
+  foundry3d.dashTerrain.setData(rows, foundry3d.selectedAlgIdx);
+}
+
+function updateDashboardPie3d() {
+  if (!foundry3d.dashPie) return;
+  const titleEl = document.getElementById("dashPie3dTitle");
+  const mode = foundry3d.dashPieMode;
+  let slices = [];
+  let centerLabel = "";
+  let centerSub = "";
+
+  if (mode === "telemetry") {
+    const hw = state.lastHardwareTelemetry;
+    if (hw) {
+      const cpuUsed = Math.max(1, Number(hw.cpu_total_percent) || 0);
+      const ramUsed = Math.max(0.2, Number(hw.ram_used_gb) || 1);
+      const ramAvail = Math.max(0.2, Number(hw.ram_avail_gb) || 1);
+      const ioLoad = Math.max(0.5, Math.min(25, ((Number(hw.disk_read_kbps) || 0) + (Number(hw.disk_write_kbps) || 0)) / 120));
+      slices = [
+        { key: "cpu", label: "CPU Active", value: cpuUsed, color: FOUNDRY_PALETTE[0], unit: "%" },
+        { key: "ram-used", label: "RAM Used (GB)", value: ramUsed * 10, color: FOUNDRY_PALETTE[3], unit: "x" },
+        { key: "ram-free", label: "RAM Free (GB)", value: ramAvail * 10, color: FOUNDRY_PALETTE[1], unit: "x" },
+        { key: "io", label: "Disk I/O Load", value: ioLoad, color: FOUNDRY_PALETTE[2], unit: "" }
+      ];
+      centerLabel = `${Math.round(cpuUsed)}%`;
+      centerSub = `RAM ${hw.ram_percent || 0}%`;
+    } else {
+      slices = [
+        { key: "cpu", label: "CPU Active", value: 28, color: FOUNDRY_PALETTE[0], unit: "%" },
+        { key: "ram-used", label: "RAM Used", value: 46, color: FOUNDRY_PALETTE[3], unit: "%" },
+        { key: "ram-free", label: "RAM Free", value: 26, color: FOUNDRY_PALETTE[1], unit: "%" }
+      ];
+      centerLabel = "LIVE";
+      centerSub = "OS Sensors";
+    }
+    if (titleEl) titleEl.textContent = "Live Host CPU & RAM Share";
+  } else if (mode === "cores") {
+    const hw = state.lastHardwareTelemetry;
+    const cores = hw && Array.isArray(hw.per_core_cpu) && hw.per_core_cpu.length > 0
+      ? hw.per_core_cpu
+      : [24, 38, 18, 30];
+    slices = cores.slice(0, 8).map((pct, i) => ({
+      key: `core-${i}`,
+      label: `Core ${i}`,
+      value: Math.max(2, Number(pct) || 2),
+      color: FOUNDRY_PALETTE[i % FOUNDRY_PALETTE.length],
+      unit: "%"
+    }));
+    centerLabel = `${cores.length}C`;
+    centerSub = "Per-Core Load";
+    if (titleEl) titleEl.textContent = "Per-Core CPU Load Split (3D)";
+  } else {
+    const tasks = (state.tasks && state.tasks.length > 0 ? state.tasks : []).slice(0, 7);
+    const totalBurst = tasks.reduce((s, t) => s + Math.max(1, Number(t.burst) || 1), 0);
+    slices = tasks.map((t, i) => ({
+      key: `task-${t.name}-${i}`,
+      label: t.name || `Task ${i + 1}`,
+      value: Math.max(1, Number(t.burst) || 1),
+      color: t.quarantined ? "#ff4d97" : FOUNDRY_PALETTE[i % FOUNDRY_PALETTE.length],
+      unit: "s"
+    }));
+    centerLabel = `${totalBurst}s`;
+    centerSub = `${tasks.length} Tasks`;
+    if (titleEl) titleEl.textContent = "Task Queue CPU Burst Share";
+  }
+
+  foundry3d.dashPie.setData(slices, { centerLabel, centerSub });
+  render3dLegend("dashPie3dLegend", slices);
+}
+
+function updateGanttPie3d(data) {
+  if (!foundry3d.ganttPie || !data) return;
+  const gantt = data.gantt || [];
+  const totals = new Map();
+  gantt.forEach((b) => {
+    const dur = Math.max(0, (Number(b.end) || 0) - (Number(b.start) || 0));
+    if (dur <= 0) return;
+    const key = b.task || "Task";
+    const cur = totals.get(key) || { label: key, value: 0, color: b.color };
+    cur.value += dur;
+    totals.set(key, cur);
+  });
+
+  const slices = Array.from(totals.values()).map((item, idx) => ({
+    key: item.label,
+    label: item.label,
+    value: item.value,
+    color: item.label === "IDLE" ? "#64748b" : (item.label === "CS" ? "#ffc233" : (item.color || FOUNDRY_PALETTE[idx % FOUNDRY_PALETTE.length])),
+    unit: "s"
+  }));
+
+  const sub = document.getElementById("ganttPie3dSubtitle");
+  if (sub) sub.textContent = `${data.algorithm || "Schedule"} · Makespan ${data.total_time || 0}s · Util ${data.cpu_utilization || 0}%`;
+
+  foundry3d.ganttPie.setData(slices, {
+    centerLabel: `${data.cpu_utilization || 0}%`,
+    centerSub: "CPU Util"
+  });
+  render3dLegend("ganttPie3dLegend", slices);
+}
+
+function updateSimulationPie3d(t) {
+  if (!foundry3d.simPie || !state.currentSchedule) return;
+  const sched = state.currentSchedule;
+  let slices = [];
+  let centerLabel = `T=${t}s`;
+  let centerSub = "5-State OS";
+
+  if (foundry3d.simPieMode === "states") {
+    const trace = sched.five_state_trace;
+    let counts = { new: 0, ready: 0, running: 0, wait: 0, term: 0 };
+    if (Array.isArray(trace) && trace.length > 0) {
+      const frame = trace.find((f) => f.time === t) || trace[trace.length - 1];
+      counts = {
+        new: frame.new.length,
+        ready: frame.ready.length,
+        running: frame.running && frame.running !== "IDLE" ? 1 : 0,
+        wait: frame.waiting_io.length,
+        term: frame.terminated.length
+      };
+    } else {
+      const tasks = sched.tasks || [];
+      const gantt = sched.gantt || [];
+      const active = gantt.find((g) => t >= g.start && t < g.end && g.task !== "IDLE" && g.task !== "CS");
+      counts = {
+        new: tasks.filter((x) => x.arrival > t).length,
+        running: active ? 1 : 0,
+        term: tasks.filter((x) => x.completion_time <= t).length,
+        wait: 0,
+        ready: tasks.filter((x) => x.arrival <= t && x.completion_time > t && (!active || x.name !== active.task)).length
+      };
+    }
+    slices = [
+      { key: "new", label: "NEW", value: counts.new, color: "#8a5cf6", unit: "" },
+      { key: "ready", label: "READY", value: counts.ready, color: "#ffc233", unit: "" },
+      { key: "running", label: "RUNNING", value: counts.running, color: "#ff6a3d", unit: "" },
+      { key: "wait", label: "I/O WAIT", value: counts.wait, color: "#ff4d97", unit: "" },
+      { key: "term", label: "TERMINATED", value: counts.term, color: "#c8f23a", unit: "" }
+    ].filter((s) => s.value > 0);
+  } else {
+    const gantt = sched.gantt || [];
+    const map = new Map();
+    gantt.forEach((b) => {
+      if (b.start >= t) return;
+      const elapsed = Math.max(0, Math.min(t, b.end) - b.start);
+      if (elapsed <= 0) return;
+      const cur = map.get(b.task) || { label: b.task, value: 0, color: b.color };
+      cur.value += elapsed;
+      map.set(b.task, cur);
+    });
+    slices = Array.from(map.values()).map((x, i) => ({
+      key: x.label,
+      label: x.label,
+      value: x.value,
+      color: x.label === "IDLE" ? "#64748b" : (x.color || FOUNDRY_PALETTE[i % FOUNDRY_PALETTE.length]),
+      unit: "s"
+    }));
+    centerSub = "CPU Elapsed";
+  }
+
+  foundry3d.simPie.setData(slices, { centerLabel, centerSub });
+  render3dLegend("simPie3dLegend", slices);
+}
+
+function updateCompareTerrain3d(data) {
+  const card = document.getElementById("compareTerrain3dCard");
+  if (!foundry3d.compareTerrain || !data || !data.comparison) return;
+  const entries = Object.entries(data.comparison);
+  if (entries.length === 0) return;
+  if (card) card.style.display = "flex";
+
+  const bestName = data.best_algorithm ? data.best_algorithm.name : "";
+  let bestIdx = 0;
+  const rows = entries.map(([algName, st], i) => {
+    if (algName === bestName) bestIdx = i;
+    return {
+      label: algName,
+      color: FOUNDRY_PALETTE[i % FOUNDRY_PALETTE.length],
+      values: [
+        { label: "Avg Wait (s)", value: Number(st.avg_waiting_time) || 0 },
+        { label: "Avg TAT (s)", value: Number(st.avg_turnaround_time) || 0 },
+        { label: "Avg Resp (s)", value: Number(st.avg_response_time) || 0 },
+        { label: "Ctx Switches", value: Number(st.context_switches) || 0 },
+        { label: "Makespan (s)", value: Number(st.total_time) || 0 }
+      ]
+    };
+  });
+
+  foundry3d.compareTerrain.setData(rows, bestIdx);
+}
+
+function refreshDashboard3dVisuals() {
+  updateDashboardTerrain3d();
+  updateDashboardPie3d();
+}
+
+function initFoundry3DVisuals() {
+  if (!window.Charts3D) return;
+
+  const dashTerrainEl = document.getElementById("dashTerrain3dCanvas");
+  if (dashTerrainEl && !foundry3d.dashTerrain) {
+    foundry3d.dashTerrain = new window.Charts3D.Terrain3DChart(dashTerrainEl, {
+      selectedRow: foundry3d.selectedAlgIdx,
+      onHover: bind3dTooltip("dashTerrain3dTooltip", (c) =>
+        `<span style="color:${c.color};font-weight:700;">${escapeHtml(c.rowLabel)}</span> · ${escapeHtml(c.colLabel)}: <strong>${c.value}s wait</strong>`
+      )
+    });
+  }
+
+  const dashPieEl = document.getElementById("dashPie3dCanvas");
+  if (dashPieEl && !foundry3d.dashPie) {
+    foundry3d.dashPie = new window.Charts3D.Pie3DChart(dashPieEl, {
+      tilt: 0.56,
+      depth: 24,
+      innerRatio: 0.44,
+      onHover: bind3dTooltip("dashPie3dTooltip", (s) =>
+        `<span style="color:${s.color};font-weight:700;">${escapeHtml(s.label)}</span>: <strong>${Number(s.value).toFixed(1)}${s.unit || ""}</strong>`
+      )
+    });
+  }
+
+  const ganttPieEl = document.getElementById("ganttPie3dCanvas");
+  if (ganttPieEl && !foundry3d.ganttPie) {
+    foundry3d.ganttPie = new window.Charts3D.Pie3DChart(ganttPieEl, {
+      tilt: 0.54,
+      depth: 22,
+      innerRatio: 0.42,
+      onHover: bind3dTooltip("ganttPie3dTooltip", (s) =>
+        `<span style="color:${s.color};font-weight:700;">${escapeHtml(s.label)}</span>: <strong>${s.value}s</strong>`
+      )
+    });
+  }
+
+  const simPieEl = document.getElementById("simPie3dCanvas");
+  if (simPieEl && !foundry3d.simPie) {
+    foundry3d.simPie = new window.Charts3D.Pie3DChart(simPieEl, {
+      tilt: 0.54,
+      depth: 22,
+      innerRatio: 0.42,
+      onHover: bind3dTooltip("simPie3dTooltip", (s) =>
+        `<span style="color:${s.color};font-weight:700;">${escapeHtml(s.label)}</span>: <strong>${s.value}${s.unit || ""}</strong>`
+      )
+    });
+  }
+
+  const cmpTerrainEl = document.getElementById("compareTerrain3dCanvas");
+  if (cmpTerrainEl && !foundry3d.compareTerrain) {
+    foundry3d.compareTerrain = new window.Charts3D.Terrain3DChart(cmpTerrainEl, {
+      onHover: bind3dTooltip("compareTerrain3dTooltip", (c) =>
+        `<span style="color:${c.color};font-weight:700;">${escapeHtml(c.rowLabel)}</span> · ${escapeHtml(c.colLabel)}: <strong>${c.value}</strong>`
+      )
+    });
+  }
+
+  document.querySelectorAll("#dashPieModeChips .viz-3d-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      foundry3d.dashPieMode = btn.dataset.pieMode || "telemetry";
+      document.querySelectorAll("#dashPieModeChips .viz-3d-chip").forEach((b) => b.classList.toggle("active", b === btn));
+      updateDashboardPie3d();
+    });
+  });
+
+  document.querySelectorAll("#simPieModeChips .viz-3d-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      foundry3d.simPieMode = btn.dataset.simPie || "states";
+      document.querySelectorAll("#simPieModeChips .viz-3d-chip").forEach((b) => b.classList.toggle("active", b === btn));
+      updateSimulationPie3d(state.simulation.currentTime || 0);
+    });
+  });
+
+  refreshDashboard3dVisuals();
 }

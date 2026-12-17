@@ -4,6 +4,7 @@ const ASSETS_TO_CACHE = [
   "./",
   "./popup.html",
   "./popup.css",
+  "./charts3d.js",
   "./popup.js",
   "./web-manifest.json",
   "./icons/icon16.png",
