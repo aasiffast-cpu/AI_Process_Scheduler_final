@@ -199,6 +199,13 @@
               <svg class="sidebar-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
               <span class="sidebar-label">Live System</span>
             </button>
+
+            <!-- 5. OS Terminal & 3D Lab -->
+            <button class="sidebar-item nav-tab" data-section="liveSection" data-tab="terminalTab" id="navItemTerminal">
+              <svg class="sidebar-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+              <span class="sidebar-label">OS Terminal</span>
+              <span class="sidebar-pill-badge">3D</span>
+            </button>
           </nav>
         </div>
 
@@ -228,6 +235,22 @@
 
       <!-- Main Dynamic Content Workspace -->
       <main class="app-content-area" id="mainContentArea">
+
+        <!-- Local PC Real-Time Agent Banner (auto-shown on Vercel / remote hosts until user connects local PC) -->
+        <div class="local-agent-banner" id="localAgentBanner" style="display:none;" role="status" aria-live="polite">
+          <div class="local-agent-banner-content">
+            <span class="local-agent-dot" aria-hidden="true"></span>
+            <div>
+              <strong id="localAgentBannerTitle">Cloud Preview Mode — Connect Your PC for Real-Time OS Data</strong>
+              <p id="localAgentBannerText">Browsers block websites from reading raw Task Manager processes directly. Run the 1-click Local Agent on your PC, then return here and click <strong>Allow</strong> when Chrome/Edge prompts for Local Network access to stream <em>your own</em> live CPU, RAM, processes, OS Terminal &amp; 3D graphs.</p>
+            </div>
+          </div>
+          <div class="local-agent-banner-actions">
+            <button type="button" id="btnBannerDownloadAgent" class="btn btn-primary btn-sm">⬇ Download PC Agent (.bat)</button>
+            <button type="button" id="btnBannerConnectLocal" class="btn btn-secondary btn-sm">🔌 Connect My PC</button>
+            <button type="button" id="btnBannerDismissAgent" class="local-agent-dismiss" title="Dismiss banner" aria-label="Dismiss">×</button>
+          </div>
+        </div>
 
         <!-- ============================================================ -->
         <!-- SECTION 1: DASHBOARD (Home & Overview) -->
@@ -1173,6 +1196,9 @@
               <button class="sub-nav-pill nav-tab" data-tab="candlestickTab" id="subTabCandle">
                 🕯️ Candy Processes
               </button>
+              <button class="sub-nav-pill nav-tab" data-tab="terminalTab" id="subTabTerminal">
+                &gt;_ OS Terminal &amp; 3D
+              </button>
             </div>
           </div>
 
@@ -1458,6 +1484,114 @@
                 <div class="candy-legend-item"><span class="candy-dot pulse"></span> Pulsing Candle (Currently Active on CPU)</div>
                 <div class="candy-legend-item"><span class="candy-dot done"></span> Dim / Finished (Completed Execution)</div>
               </div>
+            </div>
+          </section>
+
+          <!-- SUB-PANE 4.5: INTERACTIVE OS PROCESS TERMINAL + LIVE 3D TELEMETRY GRAPHS -->
+          <section id="terminalTab" class="tab-pane">
+            <!-- 3D Live Telemetry Deck -->
+            <div class="terminal-3d-deck">
+              <div class="card viz-3d-card">
+                <div class="viz-3d-header">
+                  <div>
+                    <span class="badge badge-accent"><span class="viz-3d-live-dot"></span>LIVE 3D SURFACE</span>
+                    <h4 class="card-title" style="margin-top:4px;">3D CPU Core Load Wave</h4>
+                  </div>
+                  <span class="term-3d-stat" id="term3dCpuStat">CPU --%</span>
+                </div>
+                <div class="viz-3d-canvas-wrap compact">
+                  <canvas id="termSurface3dCanvas" class="viz-3d-canvas"></canvas>
+                  <div class="viz-3d-hint">Drag to orbit 3D mesh</div>
+                  <div class="viz-3d-tooltip" id="termSurface3dTooltip" style="display:none;"></div>
+                </div>
+              </div>
+
+              <div class="card viz-3d-card">
+                <div class="viz-3d-header">
+                  <div>
+                    <span class="badge badge-accent">3D PROCESS MATRIX</span>
+                    <h4 class="card-title" style="margin-top:4px;">Top Processes Terrain</h4>
+                  </div>
+                  <div class="viz-3d-chips" id="termTerrainModeChips">
+                    <button type="button" class="viz-3d-chip active" data-term-terrain="resources">CPU/RAM</button>
+                    <button type="button" class="viz-3d-chip" data-term-terrain="io">I/O &amp; Thr</button>
+                  </div>
+                </div>
+                <div class="viz-3d-canvas-wrap compact">
+                  <canvas id="termTerrain3dCanvas" class="viz-3d-canvas"></canvas>
+                  <div class="viz-3d-hint">Drag to rotate 3D bars</div>
+                  <div class="viz-3d-tooltip" id="termTerrain3dTooltip" style="display:none;"></div>
+                </div>
+              </div>
+
+              <div class="card viz-3d-card">
+                <div class="viz-3d-header">
+                  <div>
+                    <span class="badge badge-accent">3D DONUT</span>
+                    <h4 class="card-title" style="margin-top:4px;" id="termPie3dTitle">RAM Share by Process</h4>
+                  </div>
+                  <div class="viz-3d-chips" id="termPieModeChips">
+                    <button type="button" class="viz-3d-chip active" data-term-pie="ram">RAM</button>
+                    <button type="button" class="viz-3d-chip" data-term-pie="ctx">Ctx-Sw</button>
+                    <button type="button" class="viz-3d-chip" data-term-pie="disk">Disk</button>
+                  </div>
+                </div>
+                <div class="viz-3d-canvas-wrap compact">
+                  <canvas id="termPie3dCanvas" class="viz-3d-canvas"></canvas>
+                  <div class="viz-3d-hint">Drag to spin 3D donut</div>
+                  <div class="viz-3d-tooltip" id="termPie3dTooltip" style="display:none;"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Interactive Safe OS Process Terminal -->
+            <div class="card os-terminal-card">
+              <div class="card-header-bar os-terminal-header">
+                <div>
+                  <div class="badge-row">
+                    <span class="badge badge-success">SAFE ALLOW-LISTED CLI</span>
+                    <span class="badge badge-info" id="termLiveSyncBadge">3D Auto-Sync: ON</span>
+                  </div>
+                  <h3 class="card-title">OS Process Inspector &amp; Control Terminal</h3>
+                  <p class="card-subtitle">Real-time process inspection (`ps`, `info`, `ctx`, `threads`, `net`, `tree`, `services`, `disk`) and safe OS tuning (`prio`, `pin`, `suspend`, `throttle`, `trim`). Click any cyan PID to inspect.</p>
+                </div>
+                <div class="table-actions-group">
+                  <button type="button" id="btnTermToggleSync" class="btn btn-secondary btn-sm" title="Pause or Resume live 3D graph polling">⏸ Pause 3D</button>
+                  <button type="button" id="btnTermCopy" class="btn btn-secondary btn-sm" title="Copy terminal output">📋 Copy</button>
+                  <button type="button" id="btnTermClear" class="btn btn-danger btn-sm" title="Clear terminal">🗑 Clear</button>
+                </div>
+              </div>
+
+              <!-- Quick Command Chips -->
+              <div class="term-quick-bar" id="termQuickBar">
+                <button type="button" class="term-quick-chip" data-cmd="ps">ps</button>
+                <button type="button" class="term-quick-chip" data-cmd="top 10">top 10</button>
+                <button type="button" class="term-quick-chip" data-cmd="sysinfo">sysinfo</button>
+                <button type="button" class="term-quick-chip" data-cmd="tree">tree</button>
+                <button type="button" class="term-quick-chip" data-cmd="net">net</button>
+                <button type="button" class="term-quick-chip" data-cmd="disk">disk</button>
+                <button type="button" class="term-quick-chip" data-cmd="services --status=running">services</button>
+                <button type="button" class="term-quick-chip" data-cmd="scan">scan</button>
+                <button type="button" class="term-quick-chip" data-cmd="autopilot status">autopilot</button>
+                <button type="button" class="term-quick-chip" data-cmd="trim 120">trim 120</button>
+                <button type="button" class="term-quick-chip" data-cmd="help">help</button>
+              </div>
+
+              <!-- Terminal Output Viewport -->
+              <div class="os-terminal-screen" id="osTerminalOutput" role="log" aria-live="polite"></div>
+
+              <!-- Terminal Command Prompt -->
+              <form class="os-terminal-input-row" id="osTerminalForm" autocomplete="off">
+                <span class="os-terminal-prompt">os-scheduler&gt;</span>
+                <input
+                  type="text"
+                  id="osTerminalInput"
+                  class="os-terminal-input"
+                  placeholder="Type a command (e.g. ps --sort=ram, info <pid>, ctx <pid>, net, help)... Tab to autocomplete"
+                  spellcheck="false"
+                >
+                <button type="submit" id="btnTermRun" class="btn btn-primary btn-sm">Run ↵</button>
+              </form>
             </div>
           </section>
         </div>

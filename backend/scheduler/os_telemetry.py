@@ -80,21 +80,21 @@ class LiveOSMonitor:
 
     def __init__(self):
         self._lock = threading.Lock()
+        self._sys_lock = threading.Lock()
         self._proc_cache: Dict[int, psutil.Process] = {}
         self._prev_io: Dict[int, tuple] = {}  # pid -> (ts, read_bytes, write_bytes)
         self._prev_disk_io = None
         self._prev_net_io = None
         self._prev_sys_ts = 0.0
         self._throttle_jobs: Dict[int, threading.Event] = {}
-        # Prime initial CPU percentages non-blocking
+        self._proc_snapshot_lock = threading.Lock()
+        self._proc_snapshot: List[Dict[str, Any]] = []
+        self._proc_snapshot_ts: float = 0.0
+        self._proc_refresh_running: bool = False
+        # Prime initial CPU percentages non-blocking in a background thread so server startup is instant
+        threading.Thread(target=self._refresh_process_snapshot_sync, daemon=True).start()
         try:
             psutil.cpu_percent(percpu=True, interval=None)
-            for p in psutil.process_iter(["pid"]):
-                try:
-                    p.cpu_percent(interval=None)
-                    self._proc_cache[p.pid] = p
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    continue
         except Exception:
             pass
 
@@ -152,7 +152,7 @@ class LiveOSMonitor:
         # System-wide Disk & Network throughput (KB/s)
         disk_read_kbps, disk_write_kbps = 0.0, 0.0
         net_rx_kbps, net_tx_kbps = 0.0, 0.0
-        with self._lock:
+        with self._sys_lock:
             dt = max(0.25, now - self._prev_sys_ts) if self._prev_sys_ts else 1.0
             try:
                 dio = psutil.disk_io_counters()
@@ -210,7 +210,36 @@ class LiveOSMonitor:
             "active_throttles": list(self._throttle_jobs.keys()),
         }
 
+    def _trigger_async_refresh(self):
+        with self._proc_snapshot_lock:
+            if self._proc_refresh_running:
+                return
+            self._proc_refresh_running = True
+
+        def _bg():
+            try:
+                self._refresh_process_snapshot_sync()
+            finally:
+                with self._proc_snapshot_lock:
+                    self._proc_refresh_running = False
+
+        threading.Thread(target=_bg, daemon=True).start()
+
     def sample_processes(self, limit: int = 25, include_connections: bool = True) -> List[Dict[str, Any]]:
+        """Non-blocking cached process sampler (returns in <5ms instead of blocking 7s on Windows)."""
+        now = time.time()
+        with self._proc_snapshot_lock:
+            snap = self._proc_snapshot
+            age = now - self._proc_snapshot_ts
+        if snap:
+            if age > 4.0:
+                self._trigger_async_refresh()
+            return [dict(item) for item in snap[:limit]]
+        # Only block on the very first cold request before background priming completes
+        snap = self._refresh_process_snapshot_sync()
+        return [dict(item) for item in snap[:limit]]
+
+    def _refresh_process_snapshot_sync(self, limit: int = 60, include_connections: bool = True) -> List[Dict[str, Any]]:
         now = time.time()
         total_cores = psutil.cpu_count(logical=True) or 4
         raw_records = []
@@ -285,18 +314,22 @@ class LiveOSMonitor:
 
         # Enrich only top N*2 records with expensive attributes (affinity, nice, net_connections)
         top_slice = raw_records[:max(limit * 2, 24)]
+        conn_counts: Dict[int, int] = {}
+        if include_connections:
+            # Single system-wide snapshot is dramatically faster on Windows than per-process net_connections()
+            try:
+                for c in psutil.net_connections(kind="inet"):
+                    if c.pid:
+                        conn_counts[c.pid] = conn_counts.get(c.pid, 0) + 1
+            except Exception:
+                conn_counts = {}
         enriched = []
         for r in top_slice:
             proc_obj = r.pop("_proc_obj")
             pid = r["pid"]
             nice_lbl = format_nice_label(proc_obj)
             aff_cores = get_affinity_cores(proc_obj, total_cores)
-            net_conns = 0
-            if include_connections:
-                try:
-                    net_conns = len(proc_obj.net_connections(kind="inet"))
-                except Exception:
-                    net_conns = 0
+            net_conns = conn_counts.get(pid, 0) if include_connections else 0
 
             num_children = len(children_map.get(pid, []))
             total_io_kbps = r["io_read_kbps"] + r["io_write_kbps"]
@@ -319,6 +352,10 @@ class LiveOSMonitor:
                 "is_throttled": pid in self._throttle_jobs,
                 "is_protected": (pid <= 4) or (r["name"].lower() in PROTECTED_PROCS),
             })
+
+        with self._proc_snapshot_lock:
+            self._proc_snapshot = enriched
+            self._proc_snapshot_ts = time.time()
 
         return enriched[:limit]
 

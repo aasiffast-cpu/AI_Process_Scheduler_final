@@ -56,6 +56,9 @@ const state = {
   liveSampleOffset: 0,
   currentSchedule: null,
   isBackendOnline: false,
+  hostMode: "offline", // "local" | "cloud" | "offline"
+  agentBannerDismissed: false,
+  lastFocusProbeTs: 0,
   anomalies: [],
   security: {
     summary: { total_tasks: 0, threats_detected: 0, critical_threats: 0, system_status: "SECURE" },
@@ -339,7 +342,15 @@ function initApp() {
   // Live Stream Polling every 2.5s
   startLiveStreamPolling();
 
-  setInterval(checkBackendHealth, 10000);
+  // Wire Local PC Real-Time Agent banner buttons (for Vercel -> Localhost bridge)
+  initLocalAgentBridge();
+
+  // Poll health safely (avoid re-triggering browser local-network prompts every 10s when cloud mode is active)
+  setInterval(() => {
+    if (state.hostMode !== "cloud") {
+      checkBackendHealth({ silent: true });
+    }
+  }, 10000);
 }
 
 // Robust execution trigger
@@ -470,7 +481,8 @@ function switchTab(tabId) {
     "appsFilesTab": "liveSection",
     "chromeLiveTab": "liveSection",
     "systemTab": "liveSection",
-    "candlestickTab": "liveSection"
+    "candlestickTab": "liveSection",
+    "terminalTab": "liveSection"
   };
 
   const parentSection = sectionMap[targetId] || "schedulerTab";
@@ -489,7 +501,7 @@ function switchTab(tabId) {
     const item = document.getElementById("navItemResults");
     if (item) item.classList.add("active");
   } else if (parentSection === "liveSection") {
-    const item = document.getElementById("navItemLive");
+    const item = document.getElementById(targetId === "terminalTab" ? "navItemTerminal" : "navItemLive");
     if (item) item.classList.add("active");
   }
 
@@ -556,29 +568,175 @@ function switchTab(tabId) {
     renderXaiDecisions(state.currentSchedule);
   } else if (targetId === "systemTab") {
     fetchSystemProcesses();
+  } else if (targetId === "terminalTab") {
+    onTerminalTabActivated();
   } else if (targetId === "simulationTab" && state.currentSchedule) {
     initSimulation();
+  }
+
+  if (targetId !== "terminalTab") {
+    stopTerminal3dPolling();
   }
 }
 
 // ==========================================
-// HEALTH & DYNAMIC NETWORK CONNECTION (MULTI-WIFI READY)
+// HEALTH & DYNAMIC NETWORK CONNECTION (LOCAL PC FIRST -> CLOUD FALLBACK)
 // ==========================================
-async function checkBackendHealth() {
+function isLocalAddress(url) {
+  return /^https?:\/\/(127\.0\.0\.1|localhost|10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/i.test(String(url || ""));
+}
+
+function isRemoteWebOrigin() {
+  if (!window.location || !window.location.origin) return false;
+  const orig = window.location.origin;
+  if (!orig.startsWith("http") || orig.includes("chrome-extension")) return false;
+  return !isLocalAddress(orig);
+}
+
+function updateLocalAgentBanner() {
+  const banner = document.getElementById("localAgentBanner");
+  if (!banner) return;
+  const shouldShow = (state.hostMode === "cloud" || (state.hostMode === "offline" && isRemoteWebOrigin())) && !state.agentBannerDismissed;
+  banner.style.display = shouldShow ? "flex" : "none";
+
+  const syncBadge = document.getElementById("termLiveSyncBadge");
+  if (syncBadge && termState.syncEnabled) {
+    syncBadge.textContent = state.hostMode === "local" ? "PC Live 3D: ON" : (state.hostMode === "cloud" ? "Cloud Preview 3D" : "3D Auto-Sync: ON");
+  }
+}
+
+function handleDownloadLocalAgentBat() {
+  try {
+    if (audio && typeof audio.playSuccess === "function") audio.playSuccess();
+  } catch (e) {}
+
+  const originUrl = isRemoteWebOrigin()
+    ? window.location.origin
+    : "https://project-63jm6.vercel.app";
+
+  // Try backend-generated script first; fallback to client-side Blob if offline
+  const serverAgentUrl = `${originUrl}/api/download/agent`;
+  fetch(serverAgentUrl, { method: "HEAD" })
+    .then((res) => {
+      if (res.ok) {
+        triggerFileDownload(serverAgentUrl, "Connect_My_PC_Agent.bat");
+      } else {
+        throw new Error("Agent endpoint unavailable");
+      }
+    })
+    .catch(() => {
+      const zipUrl = `${originUrl}/api/download/project`;
+      const batContent = [
+        "@echo off",
+        "title AI Process Scheduler - Local Real-Time PC Agent",
+        "color 0A",
+        "echo ======================================================================",
+        "echo   AI PROCESS SCHEDULER - LOCAL REAL-TIME PC AGENT",
+        `echo   Connects your own Windows PC to: ${originUrl}`,
+        "echo ======================================================================",
+        'set "AGENT_ROOT=%LOCALAPPDATA%\\AI_Process_Scheduler_Agent"',
+        'set "APP_DIR=%AGENT_ROOT%\\AI_Process_Scheduler"',
+        'set "ZIP_FILE=%TEMP%\\AI_Process_Scheduler_Agent.zip"',
+        "where python >nul 2>nul",
+        "if %ERRORLEVEL% NEQ 0 (",
+        "  echo [ERROR] Python 3.10+ not found. Install from https://www.python.org/downloads/",
+        "  pause",
+        "  exit /b 1",
+        ")",
+        'if not exist "%APP_DIR%\\backend\\app.py" (',
+        `  powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-WebRequest -Uri '${zipUrl}' -OutFile '%ZIP_FILE%' -UseBasicParsing"`,
+        '  if exist "%AGENT_ROOT%" rmdir /s /q "%AGENT_ROOT%"',
+        '  mkdir "%AGENT_ROOT%" >nul 2>nul',
+        '  powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Path \'%ZIP_FILE%\' -DestinationPath \'%AGENT_ROOT%\' -Force"',
+        '  del /f /q "%ZIP_FILE%" >nul 2>nul',
+        ")",
+        'cd /d "%APP_DIR%"',
+        'python -c "import flask, flask_cors, psutil" >nul 2>nul || python -m pip install -r requirements.txt',
+        `start "" "${originUrl}"`,
+        "python backend/app.py",
+        "pause",
+        ""
+      ].join("\r\n");
+      const blob = new Blob([batContent], { type: "application/x-bat" });
+      const blobUrl = URL.createObjectURL(blob);
+      triggerFileDownload(blobUrl, "Connect_My_PC_Agent.bat");
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+    });
+
+  showToast("⬇ Downloaded Connect_My_PC_Agent.bat! Run it on your PC, then return here and click 'Allow'.", "info");
+}
+
+function initLocalAgentBridge() {
+  const btnDl = document.getElementById("btnBannerDownloadAgent");
+  if (btnDl) btnDl.addEventListener("click", handleDownloadLocalAgentBat);
+
+  const btnConnect = document.getElementById("btnBannerConnectLocal");
+  if (btnConnect) {
+    btnConnect.addEventListener("click", async () => {
+      btnConnect.disabled = true;
+      const oldTxt = btnConnect.textContent;
+      btnConnect.textContent = "Connecting...";
+      state.agentBannerDismissed = false;
+      try {
+        await checkBackendHealth({ forceLocalPrompt: true });
+        if (state.hostMode === "local") {
+          showToast("✅ Connected to your PC! Streaming live OS telemetry.", "success");
+        } else {
+          showToast("Local agent not detected on port 5000 yet. Download & run Connect_My_PC_Agent.bat first.", "warning");
+        }
+      } finally {
+        btnConnect.disabled = false;
+        btnConnect.textContent = oldTxt;
+      }
+    });
+  }
+
+  const btnDismiss = document.getElementById("btnBannerDismissAgent");
+  if (btnDismiss) {
+    btnDismiss.addEventListener("click", () => {
+      state.agentBannerDismissed = true;
+      updateLocalAgentBanner();
+    });
+  }
+
+  // Auto-connect when user finishes running Connect_My_PC_Agent.bat and switches back to this tab
+  const onReturnToTab = () => {
+    if (document.hidden || state.hostMode === "local") return;
+    const now = Date.now();
+    if (now - state.lastFocusProbeTs < 8000) return;
+    state.lastFocusProbeTs = now;
+    checkBackendHealth({ silent: true });
+  };
+  window.addEventListener("focus", onReturnToTab);
+  document.addEventListener("visibilitychange", onReturnToTab);
+}
+
+async function checkBackendHealth(options = {}) {
   const statusBadge = document.getElementById("serverStatus");
   const statusText = document.getElementById("serverStatusText");
+  const prevHostMode = state.hostMode;
 
-  // Build candidate endpoints to probe in priority order
+  // Build candidate endpoints: ALWAYS prefer the visitor's own local PC agent before Vercel cloud!
   const probeList = [];
-  const configured = getApiBase();
-  if (configured) probeList.push(configured);
+  const customSaved = localStorage.getItem("ai_scheduler_api_base");
+  if (customSaved && customSaved.trim()) {
+    let clean = customSaved.trim();
+    if (clean.endsWith("/")) clean = clean.slice(0, -1);
+    if (!clean.endsWith("/api")) clean += "/api";
+    if (!probeList.includes(clean)) probeList.push(clean);
+  }
 
+  // Local PC agent first (triggers browser Local Network "Allow" popup if agent is running on port 5000)
+  const localCandidates = ["http://127.0.0.1:5000/api", "http://localhost:5000/api"];
+  for (const lc of localCandidates) {
+    if (!probeList.includes(lc)) probeList.push(lc);
+  }
+
+  // Same-origin fallback (LAN IP or Vercel serverless)
   if (window.location && window.location.origin && window.location.origin.startsWith("http") && !window.location.origin.includes("chrome-extension")) {
     const originApi = `${window.location.origin}/api`;
     if (!probeList.includes(originApi)) probeList.push(originApi);
   }
-  if (!probeList.includes("http://127.0.0.1:5000/api")) probeList.push("http://127.0.0.1:5000/api");
-  if (!probeList.includes("http://localhost:5000/api")) probeList.push("http://localhost:5000/api");
 
   let healthyData = null;
   let workingUrl = null;
@@ -586,13 +744,19 @@ async function checkBackendHealth() {
   for (const candidate of probeList) {
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2000);
+      const timeoutMs = isLocalAddress(candidate) ? (options.forceLocalPrompt ? 4500 : 1800) : 2500;
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
       const res = await fetch(`${candidate}/health`, { method: "GET", signal: controller.signal });
       clearTimeout(timeoutId);
-      if (res.ok) {
-        healthyData = await res.json();
-        workingUrl = candidate;
-        break;
+      const ctype = (res.headers.get("content-type") || "").toLowerCase();
+      if (res.ok && ctype.includes("application/json")) {
+        const data = await res.json();
+        // Verify this really is AI Process Scheduler Backend (avoids wrong servers sharing port 5000)
+        if (data && (data.service === "AI Process Scheduler Backend" || data.ai_model_loaded !== undefined)) {
+          healthyData = data;
+          workingUrl = candidate;
+          break;
+        }
       }
     } catch (_) {
       // Continue probing other candidate interfaces
@@ -614,23 +778,46 @@ async function checkBackendHealth() {
   }
 
   if (workingUrl && healthyData) {
+    const isCloudServer = healthyData.host_mode === "serverless" || workingUrl.includes("vercel.app");
     activeWorkingApi = workingUrl;
     state.isBackendOnline = true;
+    state.hostMode = isCloudServer ? "cloud" : "local";
+
     if (statusBadge) statusBadge.className = "status-badge online";
-    if (statusText) statusText.textContent = workingUrl.includes("vercel") ? "Cloud Online" : "Online";
-    
-    let info = `Connected to ${workingUrl} (AI Ready: ${healthyData.ai_model_loaded ? 'Yes' : 'No'})`;
+    if (statusText) statusText.textContent = isCloudServer ? "Cloud Preview" : "PC Live";
+
+    let info = isCloudServer
+      ? `Connected to Cloud Preview (${workingUrl}). Run Connect_My_PC_Agent.bat for your own PC's live data.`
+      : `Connected to your PC (${workingUrl}) | AI Ready: ${healthyData.ai_model_loaded ? "Yes" : "No"}`;
     if (healthyData.network_ips && healthyData.network_ips.length > 0) {
-      info += ` | Wi-Fi IPs: ${healthyData.network_ips.join(', ')}`;
+      info += ` | Wi-Fi IPs: ${healthyData.network_ips.join(", ")}`;
     }
     if (statusBadge) statusBadge.title = info;
+
+    // Immediately hydrate live data if we just upgraded from Cloud/Offline -> Local PC Live!
+    if (prevHostMode !== "local" && state.hostMode === "local") {
+      if (prevHostMode === "cloud" && !options.forceLocalPrompt) {
+        showToast("✅ Local PC Agent detected! Switched to your PC's real-time OS data.", "success");
+      }
+      state.agentBannerDismissed = false;
+      fetchSystemProcesses();
+      fetchLiveHardwareTelemetry();
+      fetchAndRenderProcessTree();
+      const termPane = document.getElementById("terminalTab");
+      if (termPane && termPane.classList.contains("active")) {
+        fetchTerminal3dMetrics();
+      }
+    }
   } else {
     activeWorkingApi = null;
     state.isBackendOnline = false;
+    state.hostMode = "offline";
     if (statusBadge) statusBadge.className = "status-badge offline";
     if (statusText) statusText.textContent = "Offline (Retry)";
-    if (statusBadge) statusBadge.title = `Backend not reachable. Start Python server: python backend/app.py or click ⚙️ to set IP.`;
+    if (statusBadge) statusBadge.title = `Backend not reachable. Start Python server: python backend/app.py or run Connect_My_PC_Agent.bat.`;
   }
+
+  updateLocalAgentBanner();
 }
 
 // ==========================================
@@ -5208,4 +5395,493 @@ function initFoundry3DVisuals() {
   });
 
   refreshDashboard3dVisuals();
+  initTerminalAnd3D();
+}
+
+// =====================================================================
+// INTERACTIVE OS PROCESS TERMINAL & LIVE 3D TELEMETRY ENGINE
+// =====================================================================
+const termState = {
+  initialized: false,
+  history: [],
+  historyIdx: -1,
+  knownCommands: [
+    "help", "clear", "ps", "top", "info", "ctx", "threads", "files",
+    "net", "tree", "services", "disk", "sysinfo", "prio", "pin",
+    "suspend", "resume", "throttle", "kill", "trim", "scan", "autopilot"
+  ],
+  syncEnabled: true,
+  pollTimer: null,
+  metricsInFlight: false,
+  cmdInFlight: false,
+  terrainMode: "resources", // "resources" | "io"
+  pieMode: "ram",           // "ram" | "ctx" | "disk"
+  lastMetrics: null,
+  focusProcess: null,
+  surfaceChart: null,
+  terrainChart: null,
+  pieChart: null
+};
+
+function initTerminalAnd3D() {
+  if (termState.initialized) return;
+  termState.initialized = true;
+
+  // Bind 3D charts
+  if (window.Charts3D) {
+    const surfEl = document.getElementById("termSurface3dCanvas");
+    if (surfEl && window.Charts3D.Surface3DWaveChart) {
+      termState.surfaceChart = new window.Charts3D.Surface3DWaveChart(surfEl, {
+        maxHistory: 18,
+        onHover: bind3dTooltip("termSurface3dTooltip", (n) =>
+          `Core <strong>C${n.core}</strong> (${n.age === 0 ? "live" : `-${n.age}s`}): <strong>${n.value}%</strong>`
+        )
+      });
+    }
+
+    const terEl = document.getElementById("termTerrain3dCanvas");
+    if (terEl) {
+      termState.terrainChart = new window.Charts3D.Terrain3DChart(terEl, {
+        selectedRow: 0,
+        onHover: bind3dTooltip("termTerrain3dTooltip", (c) =>
+          `<span style="color:${c.color};font-weight:700;">${escapeHtml(c.rowLabel)}</span> · ${escapeHtml(c.colLabel)}: <strong>${c.value}</strong>`
+        )
+      });
+    }
+
+    const pieEl = document.getElementById("termPie3dCanvas");
+    if (pieEl) {
+      termState.pieChart = new window.Charts3D.Pie3DChart(pieEl, {
+        tilt: 0.56,
+        depth: 22,
+        innerRatio: 0.44,
+        onHover: bind3dTooltip("termPie3dTooltip", (s) =>
+          `<span style="color:${s.color};font-weight:700;">${escapeHtml(s.label)}</span>: <strong>${Number(s.value).toLocaleString(undefined, { maximumFractionDigits: 1 })}${s.unit || ""}</strong>`
+        )
+      });
+    }
+  }
+
+  // Terrain mode chips
+  document.querySelectorAll("#termTerrainModeChips .viz-3d-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      termState.terrainMode = btn.dataset.termTerrain || "resources";
+      document.querySelectorAll("#termTerrainModeChips .viz-3d-chip").forEach((b) => b.classList.toggle("active", b === btn));
+      renderTerminal3dCharts();
+    });
+  });
+
+  // Pie mode chips
+  document.querySelectorAll("#termPieModeChips .viz-3d-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      termState.pieMode = btn.dataset.termPie || "ram";
+      document.querySelectorAll("#termPieModeChips .viz-3d-chip").forEach((b) => b.classList.toggle("active", b === btn));
+      renderTerminal3dCharts();
+    });
+  });
+
+  // Terminal buttons
+  const btnSync = document.getElementById("btnTermToggleSync");
+  if (btnSync) {
+    btnSync.addEventListener("click", () => {
+      termState.syncEnabled = !termState.syncEnabled;
+      btnSync.textContent = termState.syncEnabled ? "⏸ Pause 3D" : "▶ Resume 3D";
+      const badge = document.getElementById("termLiveSyncBadge");
+      if (badge) badge.textContent = termState.syncEnabled ? "3D Auto-Sync: ON" : "3D Auto-Sync: PAUSED";
+      if (termState.syncEnabled) {
+        startTerminal3dPolling();
+      } else {
+        stopTerminal3dPolling();
+      }
+    });
+  }
+
+  const btnClear = document.getElementById("btnTermClear");
+  if (btnClear) {
+    btnClear.addEventListener("click", () => {
+      const out = document.getElementById("osTerminalOutput");
+      if (out) out.innerHTML = "";
+    });
+  }
+
+  const btnCopy = document.getElementById("btnTermCopy");
+  if (btnCopy) {
+    btnCopy.addEventListener("click", () => {
+      const out = document.getElementById("osTerminalOutput");
+      if (!out) return;
+      navigator.clipboard?.writeText(out.innerText || "").then(() => {
+        showToast("Terminal output copied to clipboard.", "success");
+      }).catch(() => {
+        showToast("Could not access clipboard.", "warning");
+      });
+    });
+  }
+
+  // Quick command chips
+  document.querySelectorAll("#termQuickBar .term-quick-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const cmd = chip.dataset.cmd;
+      if (cmd) runTerminalCommand(cmd);
+    });
+  });
+
+  // Form submit + History + Tab autocomplete
+  const form = document.getElementById("osTerminalForm");
+  const input = document.getElementById("osTerminalInput");
+  if (form && input) {
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const cmd = input.value.trim();
+      if (!cmd) return;
+      input.value = "";
+      runTerminalCommand(cmd);
+    });
+
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (termState.history.length === 0) return;
+        if (termState.historyIdx < termState.history.length - 1) {
+          termState.historyIdx++;
+        }
+        input.value = termState.history[termState.history.length - 1 - termState.historyIdx] || "";
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (termState.historyIdx > 0) {
+          termState.historyIdx--;
+          input.value = termState.history[termState.history.length - 1 - termState.historyIdx] || "";
+        } else {
+          termState.historyIdx = -1;
+          input.value = "";
+        }
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        const cur = input.value.trim().toLowerCase();
+        if (!cur || cur.includes(" ")) return;
+        const match = termState.knownCommands.find((c) => c.startsWith(cur));
+        if (match) input.value = match + " ";
+      }
+    });
+  }
+
+  // Delegate clickable PID clicks inside terminal viewport
+  const out = document.getElementById("osTerminalOutput");
+  if (out) {
+    out.addEventListener("click", (e) => {
+      const target = e.target.closest(".term-pid-link");
+      if (!target) return;
+      const pid = target.dataset.pid;
+      if (pid) runTerminalCommand(`info ${pid}`);
+    });
+  }
+
+  // Initial welcome banner
+  appendTerminalLines(null, [
+    { text: "AI PROCESS SCHEDULER — INTERACTIVE OS TERMINAL & 3D TELEMETRY LAB", kind: "header" },
+    { text: "Safe allow-listed CLI connected to live host psutil kernel telemetry.", kind: "ok" },
+    { text: "Type 'help' or click a quick chip above (e.g. 'ps', 'sysinfo', 'tree', 'net'). Click any cyan PID for details.", kind: "dim" }
+  ]);
+}
+
+function onTerminalTabActivated() {
+  initTerminalAnd3D();
+  if (termState.syncEnabled) {
+    startTerminal3dPolling();
+  } else {
+    fetchTerminal3dMetrics();
+  }
+  const input = document.getElementById("osTerminalInput");
+  if (input) {
+    setTimeout(() => input.focus(), 80);
+  }
+}
+
+function startTerminal3dPolling() {
+  stopTerminal3dPolling();
+  fetchTerminal3dMetrics();
+  termState.pollTimer = setInterval(() => {
+    const pane = document.getElementById("terminalTab");
+    if (!pane || !pane.classList.contains("active")) {
+      stopTerminal3dPolling();
+      return;
+    }
+    if (termState.syncEnabled) fetchTerminal3dMetrics();
+  }, 3000);
+}
+
+function stopTerminal3dPolling() {
+  if (termState.pollTimer) {
+    clearInterval(termState.pollTimer);
+    termState.pollTimer = null;
+  }
+}
+
+async function fetchTerminal3dMetrics() {
+  if (termState.metricsInFlight) return;
+  termState.metricsInFlight = true;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch(`${getApiBase()}/terminal/metrics-3d?limit=6`, { signal: controller.signal });
+    const ctype = (res.headers.get("content-type") || "").toLowerCase();
+    if (!res.ok || !ctype.includes("application/json")) return;
+    const data = await res.json();
+    if (data.status !== "success") return;
+    termState.lastMetrics = data;
+
+    const cpuStat = document.getElementById("term3dCpuStat");
+    if (cpuStat && data.system_summary) {
+      cpuStat.textContent = `CPU ${Number(data.system_summary.cpu_total_percent || 0).toFixed(1)}% · RAM ${Number(data.system_summary.ram_percent || 0).toFixed(0)}%`;
+    }
+
+    if (termState.surfaceChart && Array.isArray(data.per_core_cpu)) {
+      termState.surfaceChart.pushSample(data.per_core_cpu);
+    }
+    renderTerminal3dCharts();
+  } catch (_) {
+    // Silent retry on next poll tick
+  } finally {
+    clearTimeout(timeoutId);
+    termState.metricsInFlight = false;
+  }
+}
+
+function renderTerminal3dCharts() {
+  const data = termState.lastMetrics;
+  if (!data) return;
+
+  // 1. 3D Terrain Matrix (Top Processes)
+  if (termState.terrainChart) {
+    const procs = (data.top_processes || []).slice(0, 6);
+    const palette = ["#ff6a3d", "#c8f23a", "#38bdf8", "#facc15", "#fb7185", "#a78bfa"];
+    let rows = [];
+    if (termState.terrainMode === "io") {
+      rows = procs.map((p, idx) => ({
+        label: `${p.name.slice(0, 12)} (${p.pid})`,
+        color: palette[idx % palette.length],
+        values: [
+          { label: "Read KB/s", value: Math.round(p.io_read_kbps || 0) },
+          { label: "Write KB/s", value: Math.round(p.io_write_kbps || 0) },
+          { label: "Threads", value: Number(p.threads || 0) },
+          { label: "Sockets", value: Number(p.net_connections || 0) }
+        ]
+      }));
+    } else {
+      rows = procs.map((p, idx) => ({
+        label: `${p.name.slice(0, 12)} (${p.pid})`,
+        color: palette[idx % palette.length],
+        values: [
+          { label: "CPU %", value: Math.round((p.cpu_percent || 0) * 10) / 10 },
+          { label: "RAM/10 MB", value: Math.round((p.memory_mb || 0) / 10) },
+          { label: "Threads", value: Number(p.threads || 0) },
+          { label: "Ctx/1k", value: Math.round(((p.ctx_voluntary || 0) + (p.ctx_involuntary || 0)) / 1000) }
+        ]
+      }));
+    }
+    termState.terrainChart.setData(rows, 0);
+  }
+
+  // 2. 3D Donut Pie (RAM / Context Switches / Disk)
+  if (termState.pieChart) {
+    const titleEl = document.getElementById("termPie3dTitle");
+    const palette = ["#ff6a3d", "#38bdf8", "#c8f23a", "#facc15", "#fb7185", "#a78bfa"];
+    let slices = [];
+    let centerLabel = "";
+    let centerSub = "";
+
+    if (termState.pieMode === "ctx") {
+      if (titleEl) titleEl.textContent = "OS Context Switches Split";
+      const fp = termState.focusProcess;
+      const vol = fp ? (fp.ctx_voluntary || 0) : (data.system_summary?.ctx_voluntary_total || 0);
+      const inv = fp ? (fp.ctx_involuntary || 0) : (data.system_summary?.ctx_involuntary_total || 0);
+      slices = [
+        { key: "vol", label: "Voluntary", value: Math.max(1, vol), color: "#4ade80", unit: " sw" },
+        { key: "inv", label: "Involuntary", value: Math.max(1, inv), color: "#fb7185", unit: " sw" }
+      ];
+      centerLabel = fp ? `PID ${fp.pid}` : "ALL";
+      centerSub = "Ctx-Sw";
+    } else if (termState.pieMode === "disk") {
+      if (titleEl) titleEl.textContent = "Disk Partitions Used (GB)";
+      slices = (data.disks || []).map((d, i) => ({
+        key: d.mount,
+        label: d.mount,
+        value: Math.max(0.1, d.used_gb || 0),
+        color: palette[i % palette.length],
+        unit: " GB"
+      }));
+      centerLabel = `${(data.disks || []).length}`;
+      centerSub = "Drives";
+    } else {
+      if (titleEl) titleEl.textContent = "RAM Share by Process (MB)";
+      const procs = (data.top_processes || []).slice(0, 5);
+      slices = procs.map((p, i) => ({
+        key: String(p.pid),
+        label: `${p.name.slice(0, 12)} (${p.pid})`,
+        value: Math.max(1, p.memory_mb || 0),
+        color: palette[i % palette.length],
+        unit: " MB"
+      }));
+      const ramPct = data.system_summary?.ram_percent;
+      centerLabel = ramPct !== undefined ? `${Number(ramPct).toFixed(0)}%` : "RAM";
+      centerSub = `${Number(data.system_summary?.ram_used_gb || 0).toFixed(1)} GB`;
+    }
+
+    termState.pieChart.setData(slices, { centerLabel, centerSub });
+  }
+}
+
+function appendTerminalLines(cmdEcho, lines, clickablePids = []) {
+  const out = document.getElementById("osTerminalOutput");
+  if (!out) return;
+
+  const entry = document.createElement("div");
+  entry.className = "term-entry";
+
+  if (cmdEcho !== null) {
+    const echoEl = document.createElement("div");
+    echoEl.className = "term-cmd-echo";
+    echoEl.textContent = `os-scheduler> ${cmdEcho}`;
+    entry.appendChild(echoEl);
+  }
+
+  const pidSet = new Set((clickablePids || []).map((p) => String(p)));
+  (lines || []).forEach((lineObj) => {
+    const div = document.createElement("span");
+    const kind = lineObj.kind || "plain";
+    div.className = `term-line ${kind}`;
+    let html = escapeHtml(lineObj.text || "");
+    if (pidSet.size > 0) {
+      // Match explicit "PID 1234" or standalone 3+ digit PID tokens matching known clickable PIDs
+      html = html.replace(/(PID\s+)(\d+)|(^|\s)(\d{3,})(?=\s|[)\],]|$)/g, (m, pfx, pnum, lead, num) => {
+        if (pnum && pidSet.has(pnum)) {
+          return `${pfx}<span class="term-pid-link" data-pid="${pnum}" title="Click to run: info ${pnum}">${pnum}</span>`;
+        }
+        if (num && pidSet.has(num)) {
+          return `${lead}<span class="term-pid-link" data-pid="${num}" title="Click to run: info ${num}">${num}</span>`;
+        }
+        return m;
+      });
+    }
+    div.innerHTML = html;
+    entry.appendChild(div);
+  });
+
+  out.appendChild(entry);
+  out.scrollTop = out.scrollHeight;
+}
+
+async function _postTerminalExec(baseUrl, cmd, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${baseUrl}/terminal/exec`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ command: cmd }),
+      signal: controller.signal
+    });
+    const ctype = (res.headers.get("content-type") || "").toLowerCase();
+    if (!ctype.includes("application/json")) {
+      throw new Error(`NON_JSON:${res.status}:${baseUrl}`);
+    }
+    const data = await res.json();
+    return { ok: true, data };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function runTerminalCommand(rawCmd) {
+  const cmd = String(rawCmd || "").trim();
+  if (!cmd || termState.cmdInFlight) return;
+
+  if (termState.history[termState.history.length - 1] !== cmd) {
+    termState.history.push(cmd);
+    if (termState.history.length > 60) termState.history.shift();
+  }
+  termState.historyIdx = -1;
+
+  if (cmd.toLowerCase() === "clear" || cmd.toLowerCase() === "cls") {
+    const out = document.getElementById("osTerminalOutput");
+    if (out) out.innerHTML = "";
+    return;
+  }
+
+  termState.cmdInFlight = true;
+  const runBtn = document.getElementById("btnTermRun");
+  const prevBtnText = runBtn ? runBtn.textContent : "";
+  if (runBtn) {
+    runBtn.disabled = true;
+    runBtn.textContent = "Running...";
+  }
+
+  try {
+    const primaryBase = getApiBase();
+    let result;
+    try {
+      result = await _postTerminalExec(primaryBase, cmd);
+    } catch (firstErr) {
+      // Auto-fallback to IPv4 127.0.0.1:5000 if another server grabbed localhost:5000
+      const fallbackBase = "http://127.0.0.1:5000/api";
+      if (primaryBase !== fallbackBase && String(firstErr.message || "").startsWith("NON_JSON:")) {
+        result = await _postTerminalExec(fallbackBase, cmd);
+        activeWorkingApi = fallbackBase;
+      } else {
+        throw firstErr;
+      }
+    }
+    const data = result.data;
+    if (Array.isArray(data.known_commands)) {
+      termState.knownCommands = data.known_commands;
+    }
+    if (data.clear) {
+      const out = document.getElementById("osTerminalOutput");
+      if (out) out.innerHTML = "";
+      return;
+    }
+    appendTerminalLines(cmd, data.lines || [], data.clickable_pids || []);
+
+    if (data.focus_process) {
+      termState.focusProcess = data.focus_process;
+    }
+
+    // Automatically align the 3D graphs with the command the user ran!
+    if (data.chart_hint === "pie_ctx") {
+      termState.pieMode = "ctx";
+      document.querySelectorAll("#termPieModeChips .viz-3d-chip").forEach((b) => b.classList.toggle("active", b.dataset.termPie === "ctx"));
+      fetchTerminal3dMetrics();
+    } else if (data.chart_hint === "pie_disk") {
+      termState.pieMode = "disk";
+      document.querySelectorAll("#termPieModeChips .viz-3d-chip").forEach((b) => b.classList.toggle("active", b.dataset.termPie === "disk"));
+      fetchTerminal3dMetrics();
+    } else if (data.chart_hint === "pie_ram") {
+      termState.pieMode = "ram";
+      document.querySelectorAll("#termPieModeChips .viz-3d-chip").forEach((b) => b.classList.toggle("active", b.dataset.termPie === "ram"));
+      fetchTerminal3dMetrics();
+    } else if (data.chart_hint === "terrain" || data.chart_hint === "surface") {
+      fetchTerminal3dMetrics();
+    }
+  } catch (err) {
+    const msg = String(err.message || err);
+    if (msg.startsWith("NON_JSON:")) {
+      appendTerminalLines(cmd, [
+        { text: "Endpoint mismatch: received HTML instead of JSON (another app may be using localhost:5000).", kind: "error" },
+        { text: "Open http://127.0.0.1:5000 directly or click Settings (⚙️) → Auto-Detect.", kind: "warn" }
+      ]);
+    } else if (err.name === "AbortError") {
+      appendTerminalLines(cmd, [
+        { text: "Command timed out after 15s. Try again or narrow the query (e.g. 'ps --limit=10').", kind: "warn" }
+      ]);
+    } else {
+      appendTerminalLines(cmd, [
+        { text: `Backend unreachable: ${msg}. Make sure start_server.bat is running on port 5000.`, kind: "error" }
+      ]);
+    }
+  } finally {
+    termState.cmdInFlight = false;
+    if (runBtn) {
+      runBtn.disabled = false;
+      runBtn.textContent = prevBtnText || "Run ↵";
+    }
+  }
 }

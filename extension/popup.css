@@ -3451,3 +3451,231 @@ tr:hover td {
     grid-template-columns: 1fr;
   }
 }
+
+/* =====================================================================
+ * OS PROCESS TERMINAL & LIVE 3D TELEMETRY DECK
+ * ===================================================================== */
+.terminal-3d-deck {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.term-3d-stat {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+
+.os-terminal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.os-terminal-header {
+  margin-bottom: 2px;
+}
+
+.term-quick-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.term-quick-chip {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.term-quick-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: rgba(255, 106, 61, 0.1);
+}
+
+.os-terminal-screen {
+  font-family: var(--font-mono, "Cascadia Code", Consolas, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  background: #0c0a09;
+  color: #e7e5e4;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  min-height: 310px;
+  max-height: 440px;
+  overflow-y: auto;
+  overflow-x: auto;
+  white-space: pre;
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+.term-entry {
+  margin-bottom: 10px;
+}
+
+.term-cmd-echo {
+  color: #fbbf24;
+  font-weight: 700;
+  margin-bottom: 3px;
+}
+
+.term-line { display: block; }
+.term-line.header { color: #ff8a65; font-weight: 700; }
+.term-line.accent { color: #38bdf8; font-weight: 600; }
+.term-line.ok { color: #4ade80; }
+.term-line.warn { color: #facc15; }
+.term-line.error { color: #fb7185; font-weight: 600; }
+.term-line.dim { color: #a8a29e; }
+.term-line.plain { color: #e7e5e4; }
+
+.term-pid-link {
+  color: #22d3ee;
+  text-decoration: underline dotted;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.term-pid-link:hover {
+  color: #a5f3fc;
+  background: rgba(34, 211, 238, 0.16);
+  border-radius: 3px;
+}
+
+.os-terminal-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #0c0a09;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 8px 6px 12px;
+}
+
+.os-terminal-input-row:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(255, 106, 61, 0.2);
+}
+
+.os-terminal-prompt {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.os-terminal-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: #f5f5f4;
+  font-family: var(--font-mono, monospace);
+  font-size: 12.5px;
+  min-width: 120px;
+}
+
+@media (max-width: 1120px) {
+  .terminal-3d-deck {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* =====================================================================
+   LOCAL PC REAL-TIME AGENT BANNER (VERCEL -> LOCALHOST BRIDGE)
+   ===================================================================== */
+.local-agent-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 106, 61, 0.45);
+  background: linear-gradient(135deg, rgba(255, 106, 61, 0.14), rgba(200, 242, 58, 0.08));
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
+  flex-wrap: wrap;
+}
+
+.local-agent-banner-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1;
+  min-width: 260px;
+}
+
+.local-agent-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-top: 5px;
+  flex-shrink: 0;
+  background: #facc15;
+  box-shadow: 0 0 10px rgba(250, 204, 21, 0.8);
+  animation: localAgentPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes localAgentPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.28); opacity: 0.65; }
+}
+
+.local-agent-banner-content strong {
+  display: block;
+  font-size: 13px;
+  color: var(--text-primary, #f5f5f4);
+  margin-bottom: 2px;
+}
+
+.local-agent-banner-content p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary, #d6d3d1);
+}
+
+.local-agent-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.local-agent-dismiss {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--text-secondary, #d6d3d1);
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.local-agent-dismiss:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}

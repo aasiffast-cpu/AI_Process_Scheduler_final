@@ -35,6 +35,11 @@ from scheduler.os_governor import (
     get_stress_manager,
     trim_process_working_sets,
 )
+from scheduler.os_terminal import (
+    KNOWN_COMMANDS as TERMINAL_COMMANDS,
+    execute_terminal_command,
+    get_terminal_3d_metrics,
+)
 from models.db_models import ScheduleHistory
 
 schedule_bp = Blueprint("schedule_bp", __name__)
@@ -64,6 +69,7 @@ def health_check():
     except Exception:
         pass
 
+    is_serverless = bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
     return jsonify({
         "status": "healthy",
         "service": "AI Process Scheduler Backend",
@@ -71,7 +77,8 @@ def health_check():
         "ai_model_loaded": ai_ready,
         "author": "Muhammad Asif",
         "hostname": hostname,
-        "network_ips": ips
+        "network_ips": ips,
+        "host_mode": "serverless" if is_serverless else "local",
     }), 200
 
 
@@ -1340,6 +1347,94 @@ start "" "{target_url}"
 :done
 exit
 """
+    return send_file(
+        io.BytesIO(bat_content.encode("utf-8")),
+        mimetype="application/x-bat",
+        as_attachment=True,
+        download_name="Launch_AI_Scheduler.bat",
+    )
+
+
+@schedule_bp.route("/download/agent", methods=["GET"])
+def download_local_agent_bat():
+    """Generates a 1-click Windows Local Agent bootstrapper so a Vercel web visitor can stream their own PC's real-time OS telemetry."""
+    host = request.host or "127.0.0.1:5000"
+    scheme = "https" if (request.is_secure or request.headers.get("X-Forwarded-Proto") == "https") else "http"
+    origin_url = f"{scheme}://{host}"
+    download_zip_url = f"{origin_url}/api/download/project"
+
+    bat_content = f"""@echo off
+title AI Process Scheduler - Local Real-Time PC Agent
+color 0A
+echo ======================================================================
+echo   AI PROCESS SCHEDULER - LOCAL REAL-TIME PC AGENT
+echo   Connects your own Windows PC to: {origin_url}
+echo ======================================================================
+echo.
+
+set "AGENT_ROOT=%LOCALAPPDATA%\\AI_Process_Scheduler_Agent"
+set "APP_DIR=%AGENT_ROOT%\\AI_Process_Scheduler"
+set "ZIP_FILE=%TEMP%\\AI_Process_Scheduler_Agent.zip"
+
+where python >nul 2>nul
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] Python is not installed or not in PATH.
+    echo Please install Python 3.10+ from https://www.python.org/downloads/
+    echo (Check "Add Python to PATH" during installation.)
+    pause
+    exit /b 1
+)
+
+if not exist "%APP_DIR%\\backend\\app.py" (
+    echo [1/3] Downloading latest AI Process Scheduler Local Agent...
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-WebRequest -Uri '{download_zip_url}' -OutFile '%ZIP_FILE%' -UseBasicParsing"
+    if errorlevel 1 (
+        echo [ERROR] Failed to download agent package from {download_zip_url}
+        pause
+        exit /b 1
+    )
+    if exist "%AGENT_ROOT%" rmdir /s /q "%AGENT_ROOT%"
+    mkdir "%AGENT_ROOT%" >nul 2>nul
+    echo [2/3] Extracting Local Agent to %AGENT_ROOT%...
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Path '%ZIP_FILE%' -DestinationPath '%AGENT_ROOT%' -Force"
+    del /f /q "%ZIP_FILE%" >nul 2>nul
+) else (
+    echo [1/3] Local Agent already installed at %APP_DIR%
+)
+
+cd /d "%APP_DIR%"
+echo [3/3] Checking Python dependencies (flask, flask-cors, psutil)...
+python -c "import flask, flask_cors, psutil" >nul 2>nul
+if %ERRORLEVEL% NEQ 0 (
+    echo Installing required packages...
+    python -m pip install --upgrade pip >nul 2>nul
+    if exist "requirements.txt" (
+        python -m pip install -r requirements.txt
+    ) else (
+        python -m pip install flask flask-cors psutil numpy pandas scikit-learn joblib sqlalchemy
+    )
+)
+
+echo.
+echo ======================================================================
+echo   Local Agent is starting on http://127.0.0.1:5000
+echo   Keep this window open while using the dashboard!
+echo   Return to your browser tab ({origin_url}) and click "Allow"
+echo   if Chrome/Edge asks for Local Network access.
+echo ======================================================================
+echo.
+start "" "{origin_url}"
+python backend/app.py
+pause
+"""
+    return send_file(
+        io.BytesIO(bat_content.encode("utf-8")),
+        mimetype="application/x-bat",
+        as_attachment=True,
+        download_name="Connect_My_PC_Agent.bat",
+    )
+
+
 def _get_affinity_cores(proc, total_cores: int) -> list:
     """Safely fetches a process's CPU core affinity list."""
     try:
@@ -2126,6 +2221,34 @@ def stop_stress_workers_route():
         return jsonify({"status": "success", "stopped_count": stopped}), 200
     except Exception as e:
         return jsonify({"error": f"Failed to stop stress workers: {str(e)}"}), 500
+
+
+@schedule_bp.route("/terminal/exec", methods=["POST"])
+def terminal_exec_route():
+    """Safe allow-listed OS Process Terminal command execution (zero raw shell)."""
+    data = request.get_json(silent=True) or {}
+    cmd = str(data.get("command") or "")
+    try:
+        res = execute_terminal_command(cmd)
+        res["known_commands"] = TERMINAL_COMMANDS
+        return jsonify(res), 200
+    except Exception as e:
+        return jsonify({
+            "status": "error",
+            "command": cmd,
+            "lines": [{"text": f"Terminal execution error: {str(e)}", "kind": "error"}],
+            "known_commands": TERMINAL_COMMANDS,
+        }), 500
+
+
+@schedule_bp.route("/terminal/metrics-3d", methods=["GET"])
+def terminal_metrics_3d_route():
+    """Real-time OS & process telemetry formatted for interactive 3D terminal graphs."""
+    try:
+        limit = max(4, min(12, int(request.args.get("limit", 8))))
+        return jsonify({"status": "success", **get_terminal_3d_metrics(limit=limit)}), 200
+    except Exception as e:
+        return jsonify({"error": f"Failed to fetch 3D terminal metrics: {str(e)}"}), 500
 
 
 

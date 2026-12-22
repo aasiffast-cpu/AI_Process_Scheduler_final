@@ -755,9 +755,316 @@
     }
   }
 
+  // ========================================================================
+  // 3. REAL-TIME INTERACTIVE 3D CPU CORE WAVE / SURFACE MESH
+  // ========================================================================
+  class Surface3DWaveChart {
+    constructor(canvas, options = {}) {
+      this.canvas = canvas;
+      this.maxHistory = options.maxHistory ?? 18;
+      this.yaw = options.yaw ?? -0.58;
+      this.pitch = options.pitch ?? 0.50;
+      this.autoDrift = options.autoDrift ?? true;
+      this.onHover = options.onHover || null;
+
+      this.coreCount = 4;
+      this.history = []; // array of snapshots (each is array of CPU% 0..100)
+      this._displayGrid = [];
+      this._projectedNodes = [];
+      this.hoverNode = null;
+      this.dragging = false;
+      this.lastX = 0;
+      this.lastY = 0;
+      this._destroyed = false;
+
+      this._bindEvents();
+      this._startLoop();
+    }
+
+    pushSample(perCoreCpu) {
+      const vals = (perCoreCpu && perCoreCpu.length ? perCoreCpu : [0, 0, 0, 0])
+        .slice(0, 12)
+        .map((v) => clamp(Number(v) || 0, 0, 100));
+      if (vals.length !== this.coreCount) {
+        this.coreCount = vals.length;
+        this.history = Array.from({ length: this.maxHistory }, () => vals.slice());
+        this._displayGrid = this.history.map((r) => r.slice());
+        return;
+      }
+      this.history.push(vals);
+      if (this.history.length > this.maxHistory) {
+        this.history.shift();
+      }
+      while (this._displayGrid.length < this.history.length) {
+        this._displayGrid.push(vals.slice());
+      }
+      if (this._displayGrid.length > this.maxHistory) {
+        this._displayGrid.shift();
+      }
+    }
+
+    _bindEvents() {
+      const cv = this.canvas;
+      cv.style.cursor = "grab";
+      cv.style.touchAction = "none";
+
+      this._onDown = (e) => {
+        this.dragging = true;
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+        cv.style.cursor = "grabbing";
+        if (cv.setPointerCapture) {
+          try { cv.setPointerCapture(e.pointerId); } catch (_) {}
+        }
+      };
+
+      this._onUp = () => {
+        this.dragging = false;
+        cv.style.cursor = "grab";
+      };
+
+      this._onMove = (e) => {
+        if (this.dragging) {
+          const dx = e.clientX - this.lastX;
+          const dy = e.clientY - this.lastY;
+          this.lastX = e.clientX;
+          this.lastY = e.clientY;
+          this.yaw += dx * 0.01;
+          this.pitch = clamp(this.pitch + dy * 0.006, 0.22, 1.05);
+          return;
+        }
+        const rect = cv.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        this._hitTest(mx, my);
+      };
+
+      this._onLeave = () => {
+        this.dragging = false;
+        this.hoverNode = null;
+        cv.style.cursor = "grab";
+        if (this.onHover) this.onHover(null);
+      };
+
+      cv.addEventListener("pointerdown", this._onDown);
+      window.addEventListener("pointerup", this._onUp);
+      cv.addEventListener("pointermove", this._onMove);
+      cv.addEventListener("pointerleave", this._onLeave);
+    }
+
+    _hitTest(mx, my) {
+      let best = null;
+      let bestD = 16;
+      for (let i = 0; i < this._projectedNodes.length; i++) {
+        const n = this._projectedNodes[i];
+        const d = Math.hypot(mx - n.sx, my - n.sy);
+        if (d < bestD) {
+          bestD = d;
+          best = n;
+        }
+      }
+      this.hoverNode = best;
+      if (this.onHover) {
+        this.onHover(best ? { core: best.core, age: best.age, value: best.value } : null, mx, my);
+      }
+    }
+
+    _project(x, y, z, cx, cy, scale) {
+      const cyw = Math.cos(this.yaw);
+      const syw = Math.sin(this.yaw);
+      const cph = Math.cos(this.pitch);
+      const sph = Math.sin(this.pitch);
+
+      const x1 = x * cyw - z * syw;
+      const z1 = x * syw + z * cyw;
+      const y2 = y * cph - z1 * sph;
+      const z2 = y * sph + z1 * cph;
+      const persp = 5.2 / (5.2 + z2 * 0.42);
+      return {
+        sx: cx + x1 * scale * persp,
+        sy: cy - y2 * scale * persp,
+        depth: z2
+      };
+    }
+
+    _heatColor(val, theme, alpha = 0.86) {
+      const t = clamp(val / 100, 0, 1);
+      const cLow = hexToRgb(theme.accent);
+      const cMid = hexToRgb(theme.warning);
+      const cHigh = hexToRgb(theme.danger);
+      let r, g, b;
+      if (t < 0.5) {
+        const k = t * 2;
+        r = Math.round(cLow.r + (cMid.r - cLow.r) * k);
+        g = Math.round(cLow.g + (cMid.g - cLow.g) * k);
+        b = Math.round(cLow.b + (cMid.b - cLow.b) * k);
+      } else {
+        const k = (t - 0.5) * 2;
+        r = Math.round(cMid.r + (cHigh.r - cMid.r) * k);
+        g = Math.round(cMid.g + (cHigh.g - cMid.g) * k);
+        b = Math.round(cMid.b + (cHigh.b - cMid.b) * k);
+      }
+      return `rgba(${r},${g},${b},${alpha})`;
+    }
+
+    _startLoop() {
+      const frame = () => {
+        if (this._destroyed) return;
+        this.draw();
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    }
+
+    draw() {
+      if (!this.canvas || !this.canvas.isConnected) return;
+      const { ctx, w, h } = setupHiDpiCanvas(this.canvas);
+      const theme = getThemeColors();
+      ctx.clearRect(0, 0, w, h);
+
+      if (this.autoDrift && !this.dragging && !this.hoverNode) {
+        this.yaw += 0.0012;
+      }
+
+      if (this.history.length === 0) {
+        ctx.fillStyle = theme.muted;
+        ctx.font = "600 12px var(--font-mono, monospace)";
+        ctx.textAlign = "center";
+        ctx.fillText("Waiting for live CPU core stream...", w / 2, h / 2);
+        return;
+      }
+
+      // Smooth morph toward latest target history
+      for (let ti = 0; ti < this.history.length; ti++) {
+        if (!this._displayGrid[ti]) this._displayGrid[ti] = this.history[ti].slice();
+        for (let ci = 0; ci < this.coreCount; ci++) {
+          const target = this.history[ti][ci] || 0;
+          const prev = this._displayGrid[ti][ci] || 0;
+          this._displayGrid[ti][ci] = prev + (target - prev) * 0.18;
+        }
+      }
+
+      const cx = w / 2;
+      const cy = h * 0.68;
+      const scale = Math.min(w * 0.25, h * 0.34);
+      const rows = this._displayGrid.length;
+      const cols = Math.max(2, this.coreCount);
+      const spanX = 2.6;
+      const spanZ = 2.2;
+      const maxH = 1.65;
+
+      // Base floor grid
+      ctx.strokeStyle = theme.isLight ? "rgba(0,0,0,0.12)" : "rgba(255,255,255,0.09)";
+      ctx.lineWidth = 1;
+      for (let g = 0; g <= 4; g++) {
+        const gx = -spanX / 2 + (g / 4) * spanX;
+        const p0 = this._project(gx, 0, -spanZ / 2, cx, cy, scale);
+        const p1 = this._project(gx, 0, spanZ / 2, cx, cy, scale);
+        ctx.beginPath();
+        ctx.moveTo(p0.sx, p0.sy);
+        ctx.lineTo(p1.sx, p1.sy);
+        ctx.stroke();
+
+        const gz = -spanZ / 2 + (g / 4) * spanZ;
+        const q0 = this._project(-spanX / 2, 0, gz, cx, cy, scale);
+        const q1 = this._project(spanX / 2, 0, gz, cx, cy, scale);
+        ctx.beginPath();
+        ctx.moveTo(q0.sx, q0.sy);
+        ctx.lineTo(q1.sx, q1.sy);
+        ctx.stroke();
+      }
+
+      // Compute 3D mesh vertices
+      const gridPts = [];
+      this._projectedNodes = [];
+      for (let ti = 0; ti < rows; ti++) {
+        const rowPts = [];
+        const z = -spanZ / 2 + (rows > 1 ? (ti / (rows - 1)) * spanZ : 0);
+        for (let ci = 0; ci < cols; ci++) {
+          const val = this._displayGrid[ti][ci] || 0;
+          const x = -spanX / 2 + (cols > 1 ? (ci / (cols - 1)) * spanX : 0);
+          const y = Math.max(0.03, (val / 100) * maxH);
+          const pt = this._project(x, y, z, cx, cy, scale);
+          const node = { ...pt, core: ci, age: rows - 1 - ti, value: Math.round(val * 10) / 10 };
+          rowPts.push(node);
+          this._projectedNodes.push(node);
+        }
+        gridPts.push(rowPts);
+      }
+
+      // Painter-sorted 3D surface quads
+      const quads = [];
+      for (let ti = 0; ti < rows - 1; ti++) {
+        for (let ci = 0; ci < cols - 1; ci++) {
+          const p0 = gridPts[ti][ci];
+          const p1 = gridPts[ti][ci + 1];
+          const p2 = gridPts[ti + 1][ci + 1];
+          const p3 = gridPts[ti + 1][ci];
+          const avgVal = (p0.value + p1.value + p2.value + p3.value) / 4;
+          const avgDepth = (p0.depth + p1.depth + p2.depth + p3.depth) / 4;
+          quads.push({ pts: [p0, p1, p2, p3], val: avgVal, depth: avgDepth });
+        }
+      }
+      quads.sort((a, b) => b.depth - a.depth);
+
+      for (const q of quads) {
+        ctx.fillStyle = this._heatColor(q.val, theme, 0.56);
+        ctx.strokeStyle = this._heatColor(Math.min(100, q.val + 18), theme, 0.85);
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.moveTo(q.pts[0].sx, q.pts[0].sy);
+        ctx.lineTo(q.pts[1].sx, q.pts[1].sy);
+        ctx.lineTo(q.pts[2].sx, q.pts[2].sy);
+        ctx.lineTo(q.pts[3].sx, q.pts[3].sy);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Front ridge core labels & glowing dots for latest sample
+      const latestRow = gridPts[rows - 1] || [];
+      ctx.font = "700 10px var(--font-mono, monospace)";
+      ctx.textAlign = "center";
+      for (let ci = 0; ci < latestRow.length; ci++) {
+        const pt = latestRow[ci];
+        ctx.fillStyle = this._heatColor(pt.value, theme, 1);
+        ctx.beginPath();
+        ctx.arc(pt.sx, pt.sy, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        const basePt = this._project(
+          -spanX / 2 + (cols > 1 ? (ci / (cols - 1)) * spanX : 0),
+          0,
+          spanZ / 2 + 0.16,
+          cx,
+          cy,
+          scale
+        );
+        ctx.fillStyle = theme.muted;
+        ctx.fillText(`C${ci}`, basePt.sx, basePt.sy + 4);
+      }
+
+      if (this.hoverNode) {
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(this.hoverNode.sx, this.hoverNode.sy, 6, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    destroy() {
+      this._destroyed = true;
+      this.canvas.removeEventListener("pointerdown", this._onDown);
+      window.removeEventListener("pointerup", this._onUp);
+      this.canvas.removeEventListener("pointermove", this._onMove);
+      this.canvas.removeEventListener("pointerleave", this._onLeave);
+    }
+  }
+
   global.Charts3D = {
     Pie3DChart,
     Terrain3DChart,
+    Surface3DWaveChart,
     getThemeColors,
     resolveCssColor
   };

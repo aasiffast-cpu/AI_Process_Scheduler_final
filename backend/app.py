@@ -36,13 +36,27 @@ def create_app(config_class=Config):
     app = Flask(__name__)
     app.config.from_object(config_class)
 
-    # Enable CORS for Chrome Extension origins and local testing
+    # Enable CORS for Chrome Extension, Vercel HTTPS, and Local/Private Network Access
     CORS(
         app,
         resources={r"/api/*": {"origins": "*"}},
         methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization"]
+        allow_headers=["Content-Type", "Authorization", "Access-Control-Request-Private-Network"]
     )
+
+    @app.after_request
+    def add_private_network_cors_headers(response):
+        # Required by Chrome/Edge when an HTTPS site (e.g. Vercel) connects to a user's local 127.0.0.1:5000 agent
+        if request.path.startswith("/api/"):
+            response.headers["Access-Control-Allow-Origin"] = request.headers.get("Origin") or "*"
+            response.headers["Access-Control-Allow-Private-Network"] = "true"
+            response.headers.setdefault("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+            response.headers.setdefault(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Authorization, Access-Control-Request-Private-Network",
+            )
+            response.headers.add("Vary", "Origin")
+        return response
 
     # Initialize SQLite Database & attach session
     db_session = init_db(app.config["SQLALCHEMY_DATABASE_URI"])
@@ -98,6 +112,11 @@ def create_app(config_class=Config):
     def download_launch_alias():
         from routes.schedule_routes import download_launcher_bat
         return download_launcher_bat()
+
+    @app.route("/download/agent")
+    def download_agent_alias():
+        from routes.schedule_routes import download_local_agent_bat
+        return download_local_agent_bat()
 
     # Serve static assets (popup.css, popup.js, icons, etc.)
     @app.route("/<path:filename>")
