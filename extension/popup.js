@@ -298,28 +298,31 @@ function initApp() {
   setupDeviceAccessPermissions();
 
   // Pre-measure device hardware immediately for instantaneous UI telemetry display
-  measureClientDeviceMetrics().then(telemetry => {
-    const platformEl = document.getElementById("liveDevicePlatform");
-    if (platformEl) platformEl.textContent = telemetry.platform;
-
-    const ramEl = document.getElementById("liveChromeRam");
-    if (ramEl) ramEl.textContent = `${telemetry.device_memory_gb} GB`;
-
-    const dashRam = document.getElementById("dashRamVal");
-    if (dashRam) dashRam.textContent = `${telemetry.device_memory_gb} GB`;
-
-    const coresEl = document.getElementById("liveChromeCount");
-    if (coresEl) coresEl.textContent = `${telemetry.hardware_concurrency} Cores`;
-
-    const dashCores = document.getElementById("dashCoresVal");
-    if (dashCores) dashCores.textContent = `${telemetry.hardware_concurrency} Cores`;
-
-    const heapEl = document.getElementById("liveChromeTabsCount");
-    if (heapEl) heapEl.textContent = `${telemetry.used_heap_mb} MB`;
-
-    const storageEl = document.getElementById("liveChromeCpu");
-    if (storageEl) storageEl.textContent = `${telemetry.storage_quota_gb} GB`;
+  measureClientDeviceMetrics({ measureFps: true }).then((telemetry) => {
+    renderClientPcSpecs(telemetry);
   });
+
+  const btnRefreshSpecs = document.getElementById("btnRefreshClientSpecs");
+  if (btnRefreshSpecs) {
+    btnRefreshSpecs.addEventListener("click", async () => {
+      btnRefreshSpecs.disabled = true;
+      const prev = btnRefreshSpecs.textContent;
+      btnRefreshSpecs.textContent = "Measuring...";
+      try {
+        const telemetry = await measureClientDeviceMetrics({ measureFps: true });
+        renderClientPcSpecs(telemetry);
+        showToast("Updated live PC specs directly from your browser!", "success");
+      } finally {
+        btnRefreshSpecs.disabled = false;
+        btnRefreshSpecs.textContent = prev;
+      }
+    });
+  }
+
+  // Keep visitor's own browser specs (battery, network, ping, JS heap) live every 3s
+  setInterval(() => {
+    measureClientDeviceMetrics({ measureFps: false }).then((t) => renderClientPcSpecs(t));
+  }, 3000);
 
   // Initialize Cyberpunk Audio FX state in UI
   const audioIcon = document.getElementById("audioIcon");
@@ -821,82 +824,350 @@ async function checkBackendHealth(options = {}) {
 }
 
 // ==========================================
-// CLIENT DEVICE HARDWARE TELEMETRY
+// CLIENT DEVICE HARDWARE TELEMETRY (ZERO-DOWNLOAD REAL BROWSER APIS)
 // ==========================================
-async function measureClientDeviceMetrics() {
+let _cachedGpuInfo = null;
+let _cachedFps = null;
+let _cachedClientOs = null;
+
+function _detectGpuInfo() {
+  if (_cachedGpuInfo) return _cachedGpuInfo;
+  let vendor = null;
+  let renderer = null;
+  try {
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+    if (gl) {
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      if (dbg) {
+        vendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || null;
+        renderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || null;
+      } else {
+        renderer = gl.getParameter(gl.RENDERER) || null;
+        vendor = gl.getParameter(gl.VENDOR) || null;
+      }
+      const loseExt = gl.getExtension("WEBGL_lose_context");
+      if (loseExt) loseExt.loseContext();
+    }
+  } catch (_) {}
+  _cachedGpuInfo = { vendor, renderer };
+  return _cachedGpuInfo;
+}
+
+async function _measureDisplayFps(frames = 14) {
+  if (typeof requestAnimationFrame !== "function") return null;
+  return new Promise((resolve) => {
+    const timestamps = [];
+    let count = 0;
+    const timeout = setTimeout(() => resolve(_cachedFps), 800);
+    function tick(ts) {
+      timestamps.push(ts);
+      count++;
+      if (count >= frames) {
+        clearTimeout(timeout);
+        const totalMs = timestamps[timestamps.length - 1] - timestamps[0];
+        if (totalMs > 0) {
+          const fps = Math.round(((timestamps.length - 1) * 1000) / totalMs);
+          if (fps >= 20 && fps <= 480) {
+            _cachedFps = fps;
+            resolve(fps);
+            return;
+          }
+        }
+        resolve(_cachedFps);
+        return;
+      }
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  });
+}
+
+async function _detectOsAndBrowser() {
+  if (_cachedClientOs) return _cachedClientOs;
   const ua = navigator.userAgent || "";
   const isMobile = /Android|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
 
-  // Platform Detection
-  let platform = "Desktop Browser";
-  if (/Android/i.test(ua)) {
-    platform = "📱 Android Mobile";
-  } else if (/iPhone|iPad|iPod/i.test(ua)) {
-    platform = "📱 iOS Mobile";
-  } else if (/Windows NT/i.test(ua)) {
-    platform = "💻 Windows PC";
-  } else if (/Macintosh|Mac OS X/i.test(ua)) {
-    platform = "💻 Mac OS";
-  } else if (/Linux/i.test(ua)) {
-    platform = "💻 Linux Machine";
-  } else if (isMobile) {
-    platform = "📱 Mobile Device";
+  let platform = "Desktop";
+  if (/Android/i.test(ua)) platform = "Android";
+  else if (/iPhone|iPad|iPod/i.test(ua)) platform = "iOS";
+  else if (/Windows NT/i.test(ua)) platform = "Windows";
+  else if (/Macintosh|Mac OS X/i.test(ua)) platform = "macOS";
+  else if (/CrOS/i.test(ua)) platform = "ChromeOS";
+  else if (/Linux/i.test(ua)) platform = "Linux";
+
+  let osLabel = platform;
+  let arch = /WOW64|Win64|x86_64|x64|amd64/i.test(ua) ? "x86 (64-bit)" : (/arm64|aarch64/i.test(ua) ? "ARM64" : "Standard");
+  let browserLabel = "Browser";
+
+  const edgeM = ua.match(/Edg\/([\d.]+)/);
+  const chromeM = ua.match(/Chrome\/([\d.]+)/);
+  const ffM = ua.match(/Firefox\/([\d.]+)/);
+  const safariM = ua.match(/Version\/([\d.]+).*Safari/);
+  if (edgeM) browserLabel = `Edge ${edgeM[1].split(".")[0]}`;
+  else if (chromeM) browserLabel = `Chrome ${chromeM[1].split(".")[0]}`;
+  else if (ffM) browserLabel = `Firefox ${ffM[1].split(".")[0]}`;
+  else if (safariM) browserLabel = `Safari ${safariM[1].split(".")[0]}`;
+
+  if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+    try {
+      const hev = await navigator.userAgentData.getHighEntropyValues([
+        "architecture", "bitness", "platform", "platformVersion", "fullVersionList"
+      ]);
+      if (hev.platform) {
+        const majorVer = (hev.platformVersion || "").split(".")[0];
+        if (hev.platform === "Windows" && majorVer) {
+          osLabel = Number(majorVer) >= 13 ? "Windows 11" : "Windows 10";
+        } else {
+          osLabel = majorVer ? `${hev.platform} ${majorVer}` : hev.platform;
+        }
+      }
+      if (hev.architecture) {
+        arch = `${hev.architecture.toUpperCase()}${hev.bitness ? ` ${hev.bitness}-bit` : ""}`;
+      }
+      if (Array.isArray(hev.fullVersionList)) {
+        const brand = hev.fullVersionList.find((b) => !/Not.?A.?Brand|Chromium/i.test(b.brand)) || hev.fullVersionList[0];
+        if (brand && brand.brand) {
+          browserLabel = `${brand.brand} ${String(brand.version || "").split(".")[0]}`.trim();
+        }
+      }
+    } catch (_) {}
+  } else if (/Windows NT 10\.0/i.test(ua)) {
+    osLabel = "Windows 10/11";
   }
 
-  // Logical CPU Cores
-  const cores = navigator.hardwareConcurrency || (isMobile ? 8 : 4);
+  const icon = isMobile ? "📱" : "💻";
+  _cachedClientOs = {
+    is_mobile: isMobile,
+    platform: `${icon} ${osLabel}`,
+    os_name: osLabel,
+    architecture: arch,
+    browser: browserLabel
+  };
+  return _cachedClientOs;
+}
 
-  // Physical RAM in GB (Chromium API)
-  let ramGb = navigator.deviceMemory;
-  if (!ramGb) {
-    if (isMobile) {
-      ramGb = cores >= 8 ? 8 : (cores >= 6 ? 6 : 4);
-    } else {
-      ramGb = cores >= 16 ? 32 : (cores >= 8 ? 16 : 8);
-    }
+function _formatBatteryDuration(seconds) {
+  if (typeof seconds !== "number" || !isFinite(seconds) || seconds <= 0) return "";
+  const hrs = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  return `${mins}m`;
+}
+
+function renderClientPcSpecs(telemetry) {
+  if (!telemetry) return;
+
+  // Keep existing sidebar/hero metrics synced with visitor's own real device
+  const platformEl = document.getElementById("liveDevicePlatform");
+  if (platformEl) platformEl.textContent = telemetry.platform;
+
+  const ramText = telemetry.device_memory_gb != null ? `~${telemetry.device_memory_gb} GB` : "Browser Hidden";
+  const ramEl = document.getElementById("liveChromeRam");
+  if (ramEl) ramEl.textContent = ramText;
+  const dashRam = document.getElementById("dashRamVal");
+  if (dashRam && state.hostMode !== "local") dashRam.textContent = ramText;
+
+  const coresText = telemetry.hardware_concurrency != null ? `${telemetry.hardware_concurrency} Cores` : "N/A";
+  const coresEl = document.getElementById("liveChromeCount");
+  if (coresEl) coresEl.textContent = coresText;
+  const dashCores = document.getElementById("dashCoresVal");
+  if (dashCores && state.hostMode !== "local") dashCores.textContent = coresText;
+
+  const heapEl = document.getElementById("liveChromeTabsCount");
+  if (heapEl) heapEl.textContent = telemetry.used_heap_mb != null ? `${telemetry.used_heap_mb} MB` : "N/A";
+
+  const storageEl = document.getElementById("liveChromeCpu");
+  if (storageEl) storageEl.textContent = telemetry.storage_quota_gb != null ? `${telemetry.storage_quota_gb} GB` : "N/A";
+
+  // Zero-Download 8-Tile Live Specs Grid
+  const set = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+
+  set("specCpuRam", `${coresText} · ${ramText}`);
+  set(
+    "specCpuRamSub",
+    telemetry.device_memory_gb != null
+      ? `Logical CPU cores & capped deviceMemory`
+      : `Logical cores (RAM API not exposed by this browser)`
+  );
+
+  set("specGpu", telemetry.gpu_renderer ? telemetry.gpu_renderer.replace(/^ANGLE \((.*)\)$/, "$1").slice(0, 72) : "Not exposed");
+  set("specGpuSub", telemetry.gpu_vendor ? telemetry.gpu_vendor : "WebGL debug info unavailable");
+
+  if (telemetry.battery_supported) {
+    const icon = telemetry.battery_charging ? "⚡ Charging" : "🔋 Discharging";
+    set("specBattery", `${telemetry.battery_percent}% · ${icon}`);
+    const dur = telemetry.battery_charging
+      ? _formatBatteryDuration(telemetry.battery_charging_time)
+      : _formatBatteryDuration(telemetry.battery_discharging_time);
+    set("specBatterySub", dur ? `${telemetry.battery_charging ? "Full in" : "Est. left"} ${dur}` : "Time estimate unavailable");
+  } else {
+    set("specBattery", "Not exposed");
+    set("specBatterySub", "Desktop browser or API blocked");
   }
 
-  // Live Heap Memory in MB (Chromium API)
-  let usedHeapMb = 42.5;
-  let totalHeapMb = 64.0;
+  const netStatus = telemetry.online ? "Online" : "Offline";
+  if (telemetry.net_downlink_mbps != null || telemetry.net_rtt_ms != null) {
+    const dl = telemetry.net_downlink_mbps != null ? `${telemetry.net_downlink_mbps} Mbps` : "—";
+    const rtt = telemetry.net_rtt_ms != null ? `${telemetry.net_rtt_ms} ms` : "—";
+    set("specNetwork", `${(telemetry.net_effective_type || netStatus).toUpperCase()} · ${dl}`);
+    set("specNetworkSub", `RTT Ping: ${rtt} · ${netStatus}${telemetry.net_save_data ? " (Data Saver)" : ""}`);
+  } else {
+    set("specNetwork", netStatus);
+    set("specNetworkSub", "Network Information API not exposed");
+  }
+
+  set("specOs", `${telemetry.os_name} (${telemetry.architecture})`);
+  set("specOsSub", telemetry.browser);
+
+  if (telemetry.storage_quota_gb != null) {
+    const usedText = telemetry.storage_usage_mb != null
+      ? (telemetry.storage_usage_mb >= 1024 ? `${(telemetry.storage_usage_mb / 1024).toFixed(2)} GB` : `${telemetry.storage_usage_mb} MB`)
+      : "0 MB";
+    set("specStorage", `${telemetry.storage_quota_gb} GB Quota`);
+    set("specStorageSub", `Used by this site: ${usedText}`);
+  } else {
+    set("specStorage", "Not exposed");
+    set("specStorageSub", "StorageManager API unavailable");
+  }
+
+  const fpsTxt = telemetry.display_fps != null ? ` · ~${telemetry.display_fps} Hz` : "";
+  set("specDisplay", `${telemetry.screen_resolution} @ ${telemetry.pixel_ratio}x${fpsTxt}`);
+  set("specDisplaySub", `${telemetry.color_depth}-bit · ${telemetry.timezone} · ${telemetry.language}`);
+
+  if (telemetry.used_heap_mb != null) {
+    const pct = telemetry.heap_limit_mb ? ` (${Math.round((telemetry.used_heap_mb / telemetry.heap_limit_mb) * 100)}% of limit)` : "";
+    set("specHeap", `${telemetry.used_heap_mb} / ${telemetry.total_heap_mb} MB`);
+    set("specHeapSub", `Limit: ${telemetry.heap_limit_mb || "N/A"} MB${pct}`);
+  } else {
+    set("specHeap", "Not exposed");
+    set("specHeapSub", "Chrome/Edge only API");
+  }
+
+  const updatedBadge = document.getElementById("pcSpecsUpdatedBadge");
+  if (updatedBadge) {
+    updatedBadge.textContent = `Live ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+  }
+
+  // Keep the hero hardware strip grounded in the visitor's OWN PC when in Cloud/Offline mode
+  if (state.hostMode !== "local") {
+    const cpuChip = document.getElementById("hwCpuLoadChip");
+    const freqChip = document.getElementById("hwFreqChip");
+    const powerChip = document.getElementById("hwPowerChip");
+    const ioChip = document.getElementById("hwDiskNetChip");
+    const thermChip = document.getElementById("hwThermalChip");
+    if (cpuChip) cpuChip.textContent = `Your PC: ${coresText}`;
+    if (freqChip) freqChip.textContent = `RAM: ${ramText}`;
+    if (powerChip) powerChip.textContent = telemetry.battery_supported ? `${telemetry.battery_charging ? "⚡" : "🔋"} ${telemetry.battery_percent}%` : `⚡ ${telemetry.os_name}`;
+    if (ioChip) ioChip.textContent = telemetry.net_downlink_mbps != null ? `Net: ${telemetry.net_downlink_mbps} Mbps (${telemetry.net_rtt_ms ?? "—"}ms)` : `Net: ${netStatus}`;
+    if (thermChip) thermChip.textContent = telemetry.used_heap_mb != null ? `Tab Heap: ${telemetry.used_heap_mb} MB` : `Display: ${telemetry.screen_resolution}`;
+  }
+}
+
+async function measureClientDeviceMetrics(options = {}) {
+  const osInfo = await _detectOsAndBrowser();
+  const gpu = _detectGpuInfo();
+  const cores = typeof navigator.hardwareConcurrency === "number" ? navigator.hardwareConcurrency : null;
+  const ramGb = typeof navigator.deviceMemory === "number" ? navigator.deviceMemory : null;
+
+  // Live Tab JS Heap (Chrome/Edge only — null on unsupported browsers, never fake)
+  let usedHeapMb = null;
+  let totalHeapMb = null;
+  let heapLimitMb = null;
   if (window.performance && performance.memory) {
     usedHeapMb = Math.round((performance.memory.usedJSHeapSize / (1024 * 1024)) * 10) / 10;
     totalHeapMb = Math.round((performance.memory.totalJSHeapSize / (1024 * 1024)) * 10) / 10;
-  } else {
-    const domCount = document.getElementsByTagName("*").length;
-    usedHeapMb = Math.round((28.0 + (domCount * 0.02) + (state.tasks.length * 1.5)) * 10) / 10;
-    totalHeapMb = Math.round((usedHeapMb * 1.4) * 10) / 10;
+    heapLimitMb = Math.round((performance.memory.jsHeapSizeLimit / (1024 * 1024)) * 10) / 10;
   }
 
   // Real Storage Quota & Usage (StorageManager API)
-  let storageQuotaGb = isMobile ? 64.0 : 256.0;
-  let storageUsageMb = 14.2;
+  let storageQuotaGb = null;
+  let storageUsageMb = null;
   if (navigator.storage && navigator.storage.estimate) {
     try {
       const estimate = await navigator.storage.estimate();
-      if (estimate.quota) {
+      if (typeof estimate.quota === "number") {
         storageQuotaGb = Math.round((estimate.quota / (1024 * 1024 * 1024)) * 10) / 10;
       }
-      if (estimate.usage) {
+      if (typeof estimate.usage === "number") {
         storageUsageMb = Math.round((estimate.usage / (1024 * 1024)) * 10) / 10;
       }
-    } catch (e) {
-      console.warn("StorageManager error:", e);
-    }
+    } catch (_) {}
   }
 
-  return {
-    is_mobile: isMobile,
-    platform: platform,
+  // Battery Status API
+  let batterySupported = false;
+  let batteryPercent = null;
+  let batteryCharging = null;
+  let batteryChargingTime = null;
+  let batteryDischargingTime = null;
+  if (typeof navigator.getBattery === "function") {
+    try {
+      const bat = await navigator.getBattery();
+      batterySupported = true;
+      batteryPercent = Math.round((bat.level || 0) * 100);
+      batteryCharging = Boolean(bat.charging);
+      batteryChargingTime = bat.chargingTime;
+      batteryDischargingTime = bat.dischargingTime;
+    } catch (_) {}
+  }
+
+  // Network Information API
+  const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
+  const netEffectiveType = conn?.effectiveType || null;
+  const netDownlinkMbps = typeof conn?.downlink === "number" ? conn.downlink : null;
+  const netRttMs = typeof conn?.rtt === "number" ? conn.rtt : null;
+  const netSaveData = Boolean(conn?.saveData);
+
+  // Display Refresh Rate (FPS) — only measure on load or explicit Refresh click
+  let displayFps = _cachedFps;
+  if (options.measureFps || _cachedFps === null) {
+    displayFps = await _measureDisplayFps(12);
+  }
+
+  let timezone = "UTC";
+  try {
+    timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch (_) {}
+
+  const telemetry = {
+    is_mobile: osInfo.is_mobile,
+    platform: osInfo.platform,
+    os_name: osInfo.os_name,
+    architecture: osInfo.architecture,
+    browser: osInfo.browser,
     hardware_concurrency: cores,
     device_memory_gb: ramGb,
+    gpu_vendor: gpu.vendor,
+    gpu_renderer: gpu.renderer,
     used_heap_mb: usedHeapMb,
     total_heap_mb: totalHeapMb,
+    heap_limit_mb: heapLimitMb,
     storage_quota_gb: storageQuotaGb,
     storage_usage_mb: storageUsageMb,
+    battery_supported: batterySupported,
+    battery_percent: batteryPercent,
+    battery_charging: batteryCharging,
+    battery_charging_time: batteryChargingTime,
+    battery_discharging_time: batteryDischargingTime,
+    online: navigator.onLine !== false,
+    net_effective_type: netEffectiveType,
+    net_downlink_mbps: netDownlinkMbps,
+    net_rtt_ms: netRttMs,
+    net_save_data: netSaveData,
     screen_resolution: `${window.screen?.width || window.innerWidth}x${window.screen?.height || window.innerHeight}`,
-    pixel_ratio: window.devicePixelRatio || 1
+    pixel_ratio: Math.round((window.devicePixelRatio || 1) * 100) / 100,
+    color_depth: window.screen?.colorDepth || 24,
+    display_fps: displayFps,
+    timezone,
+    language: navigator.language || "en"
   };
+
+  state.lastClientTelemetry = telemetry;
+  return telemetry;
 }
 
 // ==========================================
@@ -911,27 +1182,13 @@ async function fetchRealChromeData(autoSchedule = false, overwriteQueue = false)
   try {
     const telemetry = await measureClientDeviceMetrics();
 
-    // Immediately update live banner with device's own hardware metrics
+    // Immediately update live banner & 8-tile card with visitor's own real hardware metrics
+    renderClientPcSpecs(telemetry);
     const platformEl = document.getElementById("liveDevicePlatform");
-    if (platformEl) platformEl.textContent = telemetry.platform;
-
     const ramEl = document.getElementById("liveChromeRam");
-    if (ramEl) ramEl.textContent = `${telemetry.device_memory_gb} GB`;
-
-    const dashRam = document.getElementById("dashRamVal");
-    if (dashRam) dashRam.textContent = `${telemetry.device_memory_gb} GB`;
-
     const coresEl = document.getElementById("liveChromeCount");
-    if (coresEl) coresEl.textContent = `${telemetry.hardware_concurrency} Cores`;
-
-    const dashCores = document.getElementById("dashCoresVal");
-    if (dashCores) dashCores.textContent = `${telemetry.hardware_concurrency} Cores`;
-
     const heapEl = document.getElementById("liveChromeTabsCount");
-    if (heapEl) heapEl.textContent = `${telemetry.used_heap_mb} MB`;
-
     const storageEl = document.getElementById("liveChromeCpu");
-    if (storageEl) storageEl.textContent = `${telemetry.storage_quota_gb} GB`;
 
     // Query open tabs if running inside Chrome Extension
     let openTabs = [];
@@ -964,18 +1221,18 @@ async function fetchRealChromeData(autoSchedule = false, overwriteQueue = false)
       const data = await res.json();
       const summary = data.chrome_summary || {};
       
-      const totalRam = summary.total_memory_gb || telemetry.device_memory_gb;
-      const totalCount = summary.total_processes || telemetry.hardware_concurrency;
-      const totalHeap = summary.used_heap_mb || telemetry.used_heap_mb;
-      const totalStorage = summary.storage_quota_gb || telemetry.storage_quota_gb;
+      const totalRam = summary.total_memory_gb ?? telemetry.device_memory_gb;
+      const totalCount = summary.total_processes ?? telemetry.hardware_concurrency;
+      const totalHeap = summary.used_heap_mb ?? telemetry.used_heap_mb;
+      const totalStorage = summary.storage_quota_gb ?? telemetry.storage_quota_gb;
       const platformName = summary.platform || telemetry.platform;
 
-      // Update top live banner metrics
-      if (platformEl) platformEl.textContent = platformName;
-      if (ramEl) ramEl.textContent = `${totalRam} GB`;
-      if (coresEl) coresEl.textContent = `${totalCount} Cores`;
-      if (heapEl) heapEl.textContent = `${totalHeap} MB`;
-      if (storageEl) storageEl.textContent = `${totalStorage} GB`;
+      // Update top live banner metrics (null-safe for browsers that restrict optional APIs)
+      if (platformEl && platformName) platformEl.textContent = platformName;
+      if (ramEl) ramEl.textContent = totalRam != null ? `${totalRam} GB` : "Browser Hidden";
+      if (coresEl) coresEl.textContent = totalCount != null ? `${totalCount} Cores` : "N/A";
+      if (heapEl) heapEl.textContent = totalHeap != null ? `${totalHeap} MB` : "N/A";
+      if (storageEl) storageEl.textContent = totalStorage != null ? `${totalStorage} GB` : "N/A";
 
       // Update AI Anomaly Detector status
       state.anomalies = data.anomalies || [];
@@ -4347,6 +4604,11 @@ function exportEvaluationReportPdf() {
 // ============================================================================
 
 async function fetchLiveHardwareTelemetry() {
+  // On Vercel Cloud mode, show the VISITOR's own PC browser telemetry instead of Vercel's Linux server metrics!
+  if (state.hostMode === "cloud") {
+    if (state.lastClientTelemetry) renderClientPcSpecs(state.lastClientTelemetry);
+    return;
+  }
   try {
     const res = await fetch(`${getApiBase()}/system/telemetry`);
     if (!res.ok) return;

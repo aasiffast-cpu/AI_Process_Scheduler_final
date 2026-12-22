@@ -344,6 +344,63 @@
             </div>
           </div>
 
+          <!-- Zero-Download Live Browser PC Specs Card (Always Visitor's Own Device!) -->
+          <div class="card pc-specs-card" id="clientPcSpecsCard">
+            <div class="pc-specs-header">
+              <div>
+                <div class="badge-row">
+                  <span class="badge badge-success"><span class="viz-3d-live-dot"></span>YOUR PC LIVE • ZERO DOWNLOAD</span>
+                  <span class="badge badge-info" id="pcSpecsUpdatedBadge">Auto-Syncing</span>
+                </div>
+                <h3 class="card-title" style="margin-top:4px;">Visitor Device Hardware &amp; Live Browser Telemetry</h3>
+                <p class="card-subtitle">Fetched directly from <strong>your own browser &amp; PC</strong> immediately on load (never Vercel's server). Task Manager PIDs, kill &amp; priority require the optional Local PC Agent.</p>
+              </div>
+              <button type="button" id="btnRefreshClientSpecs" class="btn btn-secondary btn-sm" title="Re-measure all browser-exposed PC specs &amp; display Hz">🔄 Refresh Specs</button>
+            </div>
+            <div class="pc-specs-grid">
+              <div class="pc-spec-tile">
+                <span class="pc-spec-label">CPU &amp; Device RAM</span>
+                <strong class="pc-spec-value" id="specCpuRam">Detecting...</strong>
+                <span class="pc-spec-sub" id="specCpuRamSub">hardwareConcurrency / deviceMemory</span>
+              </div>
+              <div class="pc-spec-tile">
+                <span class="pc-spec-label">GPU / Graphics Card</span>
+                <strong class="pc-spec-value" id="specGpu">Detecting...</strong>
+                <span class="pc-spec-sub" id="specGpuSub">WebGL Renderer</span>
+              </div>
+              <div class="pc-spec-tile">
+                <span class="pc-spec-label">Battery &amp; Power</span>
+                <strong class="pc-spec-value" id="specBattery">Detecting...</strong>
+                <span class="pc-spec-sub" id="specBatterySub">Battery Status API</span>
+              </div>
+              <div class="pc-spec-tile">
+                <span class="pc-spec-label">Network &amp; Ping</span>
+                <strong class="pc-spec-value" id="specNetwork">Detecting...</strong>
+                <span class="pc-spec-sub" id="specNetworkSub">Downlink / RTT</span>
+              </div>
+              <div class="pc-spec-tile">
+                <span class="pc-spec-label">OS &amp; Architecture</span>
+                <strong class="pc-spec-value" id="specOs">Detecting...</strong>
+                <span class="pc-spec-sub" id="specOsSub">Platform &amp; Browser</span>
+              </div>
+              <div class="pc-spec-tile">
+                <span class="pc-spec-label">Browser Storage Quota</span>
+                <strong class="pc-spec-value" id="specStorage">Detecting...</strong>
+                <span class="pc-spec-sub" id="specStorageSub">StorageManager API</span>
+              </div>
+              <div class="pc-spec-tile">
+                <span class="pc-spec-label">Display, Hz &amp; Locale</span>
+                <strong class="pc-spec-value" id="specDisplay">Detecting...</strong>
+                <span class="pc-spec-sub" id="specDisplaySub">Resolution / Refresh / TZ</span>
+              </div>
+              <div class="pc-spec-tile">
+                <span class="pc-spec-label">Live Tab JS Heap</span>
+                <strong class="pc-spec-value" id="specHeap">Detecting...</strong>
+                <span class="pc-spec-sub" id="specHeapSub">performance.memory</span>
+              </div>
+            </div>
+          </div>
+
           <!-- Foundry 3D Interactive Analytics Deck (3D Terrain + Real-Time 3D Pie) -->
           <div class="foundry-3d-grid" id="dashboard3dDeck">
             <div class="card viz-3d-card">
