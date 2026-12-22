@@ -637,26 +637,39 @@ function handleDownloadLocalAgentBat() {
         "echo   AI PROCESS SCHEDULER - LOCAL REAL-TIME PC AGENT",
         `echo   Connects your own Windows PC to: ${originUrl}`,
         "echo ======================================================================",
+        'set "PORT=5055"',
         'set "AGENT_ROOT=%LOCALAPPDATA%\\AI_Process_Scheduler_Agent"',
         'set "APP_DIR=%AGENT_ROOT%\\AI_Process_Scheduler"',
         'set "ZIP_FILE=%TEMP%\\AI_Process_Scheduler_Agent.zip"',
-        "where python >nul 2>nul",
-        "if %ERRORLEVEL% NEQ 0 (",
-        "  echo [ERROR] Python 3.10+ not found. Install from https://www.python.org/downloads/",
-        "  pause",
-        "  exit /b 1",
-        ")",
+        'set "PY_EXE="',
+        'set "PY_ARGS="',
+        'python -c "import sys" >nul 2>nul',
+        'if not errorlevel 1 set "PY_EXE=python"',
+        'if not defined PY_EXE (',
+        '  py -3 -c "import sys" >nul 2>nul',
+        '  if not errorlevel 1 (set "PY_EXE=py" & set "PY_ARGS=-3")',
+        ')',
+        'if not defined PY_EXE (',
+        '  if exist "%USERPROFILE%\\anaconda3\\python.exe" set "PY_EXE=%USERPROFILE%\\anaconda3\\python.exe"',
+        ')',
+        'if not defined PY_EXE (',
+        '  echo [ERROR] Python 3.10+ not found. Install from https://www.python.org/downloads/',
+        '  echo Check "Add Python to PATH" during installation.',
+        '  pause',
+        '  exit /b 1',
+        ')',
         'if not exist "%APP_DIR%\\backend\\app.py" (',
         `  powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-WebRequest -Uri '${zipUrl}' -OutFile '%ZIP_FILE%' -UseBasicParsing"`,
         '  if exist "%AGENT_ROOT%" rmdir /s /q "%AGENT_ROOT%"',
         '  mkdir "%AGENT_ROOT%" >nul 2>nul',
         '  powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Path \'%ZIP_FILE%\' -DestinationPath \'%AGENT_ROOT%\' -Force"',
         '  del /f /q "%ZIP_FILE%" >nul 2>nul',
-        ")",
+        ')',
         'cd /d "%APP_DIR%"',
-        'python -c "import flask, flask_cors, psutil" >nul 2>nul || python -m pip install -r requirements.txt',
+        '"%PY_EXE%" %PY_ARGS% -c "import flask, flask_cors, psutil" >nul 2>nul',
+        'if errorlevel 1 "%PY_EXE%" %PY_ARGS% -m pip install -r requirements.txt',
         `start "" "${originUrl}"`,
-        "python backend/app.py",
+        '"%PY_EXE%" %PY_ARGS% backend/app.py',
         "pause",
         ""
       ].join("\r\n");
@@ -685,7 +698,7 @@ function initLocalAgentBridge() {
         if (state.hostMode === "local") {
           showToast("✅ Connected to your PC! Streaming live OS telemetry.", "success");
         } else {
-          showToast("Local agent not detected on port 5000 yet. Download & run Connect_My_PC_Agent.bat first.", "warning");
+          showToast("Local agent not detected on port 5055/5000 yet. Double-click Connect_My_PC_Agent.bat and keep its window open.", "warning");
         }
       } finally {
         btnConnect.disabled = false;
@@ -729,8 +742,13 @@ async function checkBackendHealth(options = {}) {
     if (!probeList.includes(clean)) probeList.push(clean);
   }
 
-  // Local PC agent first (triggers browser Local Network "Allow" popup if agent is running on port 5000)
-  const localCandidates = ["http://127.0.0.1:5000/api", "http://localhost:5000/api"];
+  // Local PC agent first (dedicated port 5055 avoids conflicts with other apps on port 5000)
+  const localCandidates = [
+    "http://127.0.0.1:5055/api",
+    "http://localhost:5055/api",
+    "http://127.0.0.1:5000/api",
+    "http://localhost:5000/api"
+  ];
   for (const lc of localCandidates) {
     if (!probeList.includes(lc)) probeList.push(lc);
   }
@@ -6083,8 +6101,8 @@ async function runTerminalCommand(rawCmd) {
     try {
       result = await _postTerminalExec(primaryBase, cmd);
     } catch (firstErr) {
-      // Auto-fallback to IPv4 127.0.0.1:5000 if another server grabbed localhost:5000
-      const fallbackBase = "http://127.0.0.1:5000/api";
+      // Auto-fallback to IPv4 local agent (5055 first, then 5000) if another server grabbed localhost
+      const fallbackBase = "http://127.0.0.1:5055/api";
       if (primaryBase !== fallbackBase && String(firstErr.message || "").startsWith("NON_JSON:")) {
         result = await _postTerminalExec(fallbackBase, cmd);
         activeWorkingApi = fallbackBase;

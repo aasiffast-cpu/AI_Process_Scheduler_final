@@ -1372,18 +1372,42 @@ echo   Connects your own Windows PC to: {origin_url}
 echo ======================================================================
 echo.
 
+set "PORT=5055"
 set "AGENT_ROOT=%LOCALAPPDATA%\\AI_Process_Scheduler_Agent"
 set "APP_DIR=%AGENT_ROOT%\\AI_Process_Scheduler"
 set "ZIP_FILE=%TEMP%\\AI_Process_Scheduler_Agent.zip"
+set "PY_EXE="
+set "PY_ARGS="
 
-where python >nul 2>nul
-if %ERRORLEVEL% NEQ 0 (
-    echo [ERROR] Python is not installed or not in PATH.
-    echo Please install Python 3.10+ from https://www.python.org/downloads/
-    echo (Check "Add Python to PATH" during installation.)
+python -c "import sys" >nul 2>nul
+if not errorlevel 1 (
+    set "PY_EXE=python"
+)
+if not defined PY_EXE (
+    py -3 -c "import sys" >nul 2>nul
+    if not errorlevel 1 (
+        set "PY_EXE=py"
+        set "PY_ARGS=-3"
+    )
+)
+if not defined PY_EXE (
+    if exist "%USERPROFILE%\\anaconda3\\python.exe" set "PY_EXE=%USERPROFILE%\\anaconda3\\python.exe"
+)
+if not defined PY_EXE (
+    if exist "%LOCALAPPDATA%\\Programs\\Python\\Python312\\python.exe" set "PY_EXE=%LOCALAPPDATA%\\Programs\\Python\\Python312\\python.exe"
+)
+if not defined PY_EXE (
+    if exist "%LOCALAPPDATA%\\Programs\\Python\\Python311\\python.exe" set "PY_EXE=%LOCALAPPDATA%\\Programs\\Python\\Python311\\python.exe"
+)
+if not defined PY_EXE (
+    echo [ERROR] Python 3.10+ is not installed or not in PATH.
+    echo Please install Python from https://www.python.org/downloads/
+    echo Check "Add Python to PATH" during installation.
     pause
     exit /b 1
 )
+
+echo Using Python: "%PY_EXE%" %PY_ARGS%
 
 if not exist "%APP_DIR%\\backend\\app.py" (
     echo [1/3] Downloading latest AI Process Scheduler Local Agent...
@@ -1397,34 +1421,43 @@ if not exist "%APP_DIR%\\backend\\app.py" (
     mkdir "%AGENT_ROOT%" >nul 2>nul
     echo [2/3] Extracting Local Agent to %AGENT_ROOT%...
     powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Path '%ZIP_FILE%' -DestinationPath '%AGENT_ROOT%' -Force"
+    if errorlevel 1 (
+        echo [ERROR] Failed to extract agent archive.
+        pause
+        exit /b 1
+    )
     del /f /q "%ZIP_FILE%" >nul 2>nul
 ) else (
     echo [1/3] Local Agent already installed at %APP_DIR%
 )
 
 cd /d "%APP_DIR%"
-echo [3/3] Checking Python dependencies (flask, flask-cors, psutil)...
-python -c "import flask, flask_cors, psutil" >nul 2>nul
-if %ERRORLEVEL% NEQ 0 (
+echo [3/3] Checking Python dependencies...
+"%PY_EXE%" %PY_ARGS% -c "import flask, flask_cors, psutil" >nul 2>nul
+if errorlevel 1 (
     echo Installing required packages...
-    python -m pip install --upgrade pip >nul 2>nul
     if exist "requirements.txt" (
-        python -m pip install -r requirements.txt
+        "%PY_EXE%" %PY_ARGS% -m pip install -r requirements.txt
     ) else (
-        python -m pip install flask flask-cors psutil numpy pandas scikit-learn joblib sqlalchemy
+        "%PY_EXE%" %PY_ARGS% -m pip install flask flask-cors psutil numpy pandas scikit-learn joblib sqlalchemy
+    )
+    if errorlevel 1 (
+        echo [ERROR] Failed to install Python dependencies.
+        pause
+        exit /b 1
     )
 )
 
 echo.
 echo ======================================================================
-echo   Local Agent is starting on http://127.0.0.1:5000
+echo   Local Agent is starting on http://127.0.0.1:%PORT%
+echo   (Dedicated port %PORT% avoids conflicts with other apps on port 5000)
 echo   Keep this window open while using the dashboard!
-echo   Return to your browser tab ({origin_url}) and click "Allow"
-echo   if Chrome/Edge asks for Local Network access.
+echo   Return to your browser tab and click Allow if prompted.
 echo ======================================================================
 echo.
 start "" "{origin_url}"
-python backend/app.py
+"%PY_EXE%" %PY_ARGS% backend/app.py
 pause
 """
     return send_file(
