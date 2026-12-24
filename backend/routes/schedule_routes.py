@@ -497,7 +497,9 @@ def get_live_system_processes():
     Zero dummy data: directly reflects live OS kernel state.
     """
     try:
-        limit = request.args.get("limit", 15, type=int)
+        limit = request.args.get("limit", 0, type=int)
+        if limit <= 0:
+            limit = 10000
         offset = request.args.get("offset", 0, type=int)
         monitor = get_os_monitor()
         top_procs = monitor.sample_processes(limit=limit, include_connections=True)

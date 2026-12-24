@@ -1463,6 +1463,9 @@ function startLiveStreamPolling() {
       fetchLiveHardwareTelemetry();
       fetchAutopilotStatus();
       fetchStressWorkers();
+      if (document.getElementById("systemTab")?.classList.contains("active")) {
+        fetchSystemProcesses();
+      }
     }
   }, 2500);
 }
@@ -2691,7 +2694,7 @@ async function fetchSystemProcesses() {
   tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 16px;">Inspecting system processes...</td></tr>`;
 
   try {
-    const res = await fetch(`${currentApi}/system-processes?limit=15`);
+    const res = await fetch(`${currentApi}/system-processes?limit=0`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Failed to inspect system");
 
